@@ -133,6 +133,26 @@ export const STUDIO_SCENE_TEMPLATES: SceneTemplateMeta[] = [
   },
 ];
 
+export type FruitSpecies = 'lemon' | 'peach' | 'blueberry' | 'avocado' | 'strawberry' | 'orange';
+
+export const FRUIT_SPECIES_ORDER: FruitSpecies[] = [
+  'lemon',
+  'peach',
+  'blueberry',
+  'avocado',
+  'strawberry',
+  'orange',
+];
+
+export const FRUIT_SPECIES_META: Record<FruitSpecies, { label: string; emoji: string; isDarkSkin?: boolean }> = {
+  lemon: { label: '柠檬', emoji: '🍋' },
+  peach: { label: '水蜜桃', emoji: '🍑' },
+  blueberry: { label: '蓝莓', emoji: '🫐', isDarkSkin: true },
+  avocado: { label: '牛油果', emoji: '🥑' },
+  strawberry: { label: '草莓', emoji: '🍓' },
+  orange: { label: '甜橙', emoji: '🍊' },
+};
+
 export interface ModelArchetypeMeta {
   id: AgentModelArchetype;
   label: string;
@@ -140,11 +160,11 @@ export interface ModelArchetypeMeta {
 }
 
 export const AGENT_MODEL_ARCHETYPES: ModelArchetypeMeta[] = [
-  { id: 'fruit_mascot', label: '水果萌宠', description: '圆润胶囊体 + 叶片发饰，经典 Lemon 家族' },
-  { id: 'cyber_bot', label: '赛博机械体', description: '方形金属机甲 + 发光天线与面罩' },
-  { id: 'pixel_voxel', label: '体素像素人', description: '硬核方块体素风，适配复古游戏室' },
-  { id: 'studio_cat', label: '工坊灵猫', description: '灵动三角猫耳 + 摇摆尾巴，摸鱼鬼才最爱' },
-  { id: 'astronaut', label: '星际探索者', description: '圆顶头盔 + 喷射背包，适合前沿探索岗' },
+  { id: 'fruit_mascot', label: '像素鲜果', description: '3D 立体像素水果本体（柠檬 / 水蜜桃 / 蓝莓 / 牛油果等）' },
+  { id: 'cyber_bot', label: '赛博像素果', description: '像素水果 + 霓虹护目镜与发光天线' },
+  { id: 'pixel_voxel', label: '耳机像素果', description: '像素水果 + 复古头戴监听耳机' },
+  { id: 'studio_cat', label: '猫耳像素果', description: '像素水果 + 可爱猫耳发箍与围巾' },
+  { id: 'astronaut', label: '宇航像素果', description: '像素水果 + 透明太空头盔与喷射背包' },
 ];
 
 export interface ThinkingStyleMeta {
@@ -316,14 +336,23 @@ export function getModelArchetypeMeta(id?: AgentModelArchetype): ModelArchetypeM
   return AGENT_MODEL_ARCHETYPES.find((m) => m.id === id) || AGENT_MODEL_ARCHETYPES[0];
 }
 
-export function resolveAgentArchetype(agent: Pick<AgentConfig, 'id' | 'name' | 'modelArchetype'>, idx = 0): AgentModelArchetype {
-  if (agent.modelArchetype) return agent.modelArchetype;
+export function resolveFruitSpecies(
+  agent: Pick<AgentConfig, 'id' | 'name'>,
+  idx = 0
+): FruitSpecies {
   const key = `${agent.id} ${agent.name}`.toLowerCase();
-  if (key.includes('cto') || key.includes('blueberry')) return 'cyber_bot';
-  if (key.includes('cpo') || key.includes('peach')) return 'studio_cat';
-  if (key.includes('ops') || key.includes('avocado')) return 'pixel_voxel';
-  if (key.includes('chief') || key.includes('lemon')) return 'fruit_mascot';
-  return AGENT_MODEL_ARCHETYPES[idx % AGENT_MODEL_ARCHETYPES.length].id;
+  if (key.includes('lemon') || key.includes('柠檬') || key.includes('chief')) return 'lemon';
+  if (key.includes('peach') || key.includes('桃') || key.includes('cpo')) return 'peach';
+  if (key.includes('blueberry') || key.includes('蓝莓') || key.includes('cto')) return 'blueberry';
+  if (key.includes('avocado') || key.includes('牛油果') || key.includes('ops')) return 'avocado';
+  if (key.includes('strawberry') || key.includes('草莓')) return 'strawberry';
+  if (key.includes('orange') || key.includes('橙') || key.includes('橘') || key.includes('柑')) return 'orange';
+  return FRUIT_SPECIES_ORDER[idx % FRUIT_SPECIES_ORDER.length];
+}
+
+export function resolveAgentArchetype(agent: Pick<AgentConfig, 'id' | 'name' | 'modelArchetype'>, _idx = 0): AgentModelArchetype {
+  if (agent.modelArchetype) return agent.modelArchetype;
+  return 'fruit_mascot';
 }
 
 export function resolveAgentThinkingStyle(
@@ -399,6 +428,70 @@ export interface GroupChatStats {
   totalApproxTokens: number;
   totalDurationMs: number;
   perAgent: AgentGroupStat[];
+}
+
+export interface StudioSlotPosition {
+  x: number;
+  z: number;
+  angle: number;
+}
+
+/**
+ * Curated architectural desk slots inside the 13.1x13.1 L-walled isometric diorama.
+ * Clears back wall (z=-6.44), left wall (x=-6.44), bookshelf (x<-3.6, z<-4.6),
+ * coffee bar (x>3.2, z<-3.6), and front-left lounge sofa (x<-2.6, z>2.2).
+ */
+const CURATED_DESK_ANCHORS: ReadonlyArray<{ x: number; z: number }> = [
+  { x: -1.95, z: -4.15 }, // Back-center-left (under Lemon wall / beside bookshelf)
+  { x: 1.55, z: -4.15 },  // Back-center-right (under Kanban corkboard)
+  { x: 4.65, z: -1.65 },  // Right wing upper
+  { x: 4.65, z: 0.85 },   // Right wing mid
+  { x: -4.55, z: -1.75 }, // Left window bay upper
+  { x: -4.55, z: 0.55 },  // Left window bay mid
+  { x: 4.65, z: 3.25 },   // Right wing lower
+  { x: 2.15, z: 4.55 },   // Front-right
+  { x: -0.35, z: 4.55 },  // Front-center
+  { x: -0.20, z: -4.15 }, // Secondary back-center (10+ agents)
+  { x: 2.65, z: -2.05 },  // Secondary inner right (11+ agents)
+  { x: -2.65, z: 1.25 },  // Secondary inner left (12 agents)
+];
+
+export function computeStudioWorkstationSlots(agentIds: string[]): {
+  desks: Record<string, StudioSlotPosition>;
+  seats: Record<string, StudioSlotPosition>;
+} {
+  const count = Math.max(agentIds.length, 1);
+  const seatRadius = count <= 5 ? 2.02 : count <= 8 ? 2.32 : 2.55;
+  const desks: Record<string, StudioSlotPosition> = {};
+  const seats: Record<string, StudioSlotPosition> = {};
+
+  agentIds.forEach((id, idx) => {
+    const anchor =
+      idx < CURATED_DESK_ANCHORS.length
+        ? CURATED_DESK_ANCHORS[idx]
+        : {
+            x: Math.cos((idx / count) * Math.PI * 2) * 4.5,
+            z: Math.sin((idx / count) * Math.PI * 2) * 4.2,
+          };
+    const deskAngle = Math.atan2(anchor.z, anchor.x);
+    desks[id] = { x: anchor.x, z: anchor.z, angle: deskAngle };
+
+    const seatAngle =
+      count === 1
+        ? Math.PI * 0.5
+        : count === 2
+          ? idx === 0
+            ? Math.PI * 0.72
+            : Math.PI * 0.28
+          : -Math.PI * 0.68 + (idx / count) * Math.PI * 2;
+    seats[id] = {
+      x: Math.cos(seatAngle) * seatRadius,
+      z: Math.sin(seatAngle) * seatRadius,
+      angle: seatAngle,
+    };
+  });
+
+  return { desks, seats };
 }
 
 export function computeGroupChatStats(

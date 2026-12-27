@@ -6,9 +6,11 @@ import {
   AGENT_THINKING_STYLES,
   buildPersonalityPromptBlock,
   computeGroupChatStats,
+  computeStudioWorkstationSlots,
   estimateTokens,
   resolveAgentArchetype,
   resolveAgentPersonality,
+  resolveFruitSpecies,
   STUDIO_SCENE_TEMPLATES,
 } from './studio3dLogic.ts';
 
@@ -33,16 +35,28 @@ test('buildPersonalityPromptBlock injects vivid temperament, thinking style, and
   assert.ok(block.includes('冰美式'));
 });
 
-test('resolve helpers honor explicit config and infer sane defaults for legacy agents', () => {
+test('resolve helpers honor explicit config and default Fruit Squad members to fruit_mascot', () => {
   assert.equal(
     resolveAgentArchetype({ id: 'custom_1', name: 'A', modelArchetype: 'astronaut' }, 0),
     'astronaut'
   );
-  assert.equal(resolveAgentArchetype({ id: 'agent_cto', name: 'Blueberry' }, 0), 'cyber_bot');
+  assert.equal(resolveAgentArchetype({ id: 'agent_cto', name: 'Blueberry' }, 0), 'fruit_mascot');
+  assert.equal(resolveAgentArchetype({ id: 'agent_cpo', name: 'Peach' }, 1), 'fruit_mascot');
+  assert.equal(resolveAgentArchetype({ id: 'agent_ops', name: 'Avocado' }, 2), 'fruit_mascot');
   assert.equal(
     resolveAgentPersonality({ id: 'custom_2', name: 'B', personality: 'money_hungry' }, 0),
     'money_hungry'
   );
+});
+
+test('resolveFruitSpecies maps English and Chinese fruit names accurately', () => {
+  assert.equal(resolveFruitSpecies({ id: 'agent_chief', name: 'Lemon' }, 0), 'lemon');
+  assert.equal(resolveFruitSpecies({ id: 'agent_cpo', name: 'Peach' }, 1), 'peach');
+  assert.equal(resolveFruitSpecies({ id: 'agent_cto', name: 'Blueberry' }, 2), 'blueberry');
+  assert.equal(resolveFruitSpecies({ id: 'agent_ops', name: 'Avocado' }, 3), 'avocado');
+  assert.equal(resolveFruitSpecies({ id: 'custom_s', name: '草莓编剧' }, 0), 'strawberry');
+  assert.equal(resolveFruitSpecies({ id: 'custom_o', name: '甜橙运营' }, 0), 'orange');
+  assert.equal(resolveFruitSpecies({ id: 'custom_x', name: 'Mystery' }, 5), 'orange');
 });
 
 test('estimateTokens and computeGroupChatStats aggregate multi-agent contribution accurately', () => {
@@ -81,4 +95,29 @@ test('estimateTokens and computeGroupChatStats aggregate multi-agent contributio
   assert.equal(stats.perAgent.length, 2);
   assert.equal(stats.perAgent[0].agentId, 'a1');
   assert.equal(stats.perAgent[0].sharePct + stats.perAgent[1].sharePct, 100);
+});
+
+test('computeStudioWorkstationSlots keeps 4 and 10 desks inside diorama and clear of lounge/coffee bar', () => {
+  for (const count of [4, 10]) {
+    const ids = Array.from({ length: count }, (_, i) => `agent_${i}`);
+    const { desks, seats } = computeStudioWorkstationSlots(ids);
+    assert.equal(Object.keys(desks).length, count);
+    assert.equal(Object.keys(seats).length, count);
+
+    const deskList = Object.values(desks);
+    for (const d of deskList) {
+      assert.ok(d.x >= -5.0 && d.x <= 5.2, `desk x=${d.x} out of diorama bounds`);
+      assert.ok(d.z >= -4.6 && d.z <= 5.0, `desk z=${d.z} out of diorama bounds`);
+      assert.ok(!(d.x < -2.6 && d.z > 2.2), `desk (${d.x},${d.z}) overlaps lounge sofa zone`);
+      assert.ok(!(d.x > 3.2 && d.z < -3.6), `desk (${d.x},${d.z}) overlaps coffee bar zone`);
+      assert.ok(!(d.x < -3.6 && d.z < -4.6), `desk (${d.x},${d.z}) overlaps bookshelf zone`);
+    }
+
+    for (let i = 0; i < deskList.length; i += 1) {
+      for (let j = i + 1; j < deskList.length; j += 1) {
+        const dist = Math.hypot(deskList[i].x - deskList[j].x, deskList[i].z - deskList[j].z);
+        assert.ok(dist >= 1.65, `desks ${i} and ${j} too close: dist=${dist.toFixed(2)}`);
+      }
+    }
+  }
 });

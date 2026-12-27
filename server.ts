@@ -1855,12 +1855,12 @@ export async function startLemonServer(options: LemonServerOptions = {}) {
   let releaseLedger: ClusterReleaseLedger =
     persistedCluster.releaseLedger && typeof persistedCluster.releaseLedger === 'object'
       ? {
-          ...createInitialReleaseLedger('1.1.0'),
+          ...createInitialReleaseLedger('1.2.0'),
           ...persistedCluster.releaseLedger,
-          masterVersion: '1.1.0',
-          desiredVersion: '1.1.0',
+          masterVersion: '1.2.0',
+          desiredVersion: '1.2.0',
         }
-      : createInitialReleaseLedger('1.1.0');
+      : createInitialReleaseLedger('1.2.0');
 
   function saveClusterState(): void {
     try {

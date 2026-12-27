@@ -2,6 +2,19 @@
 
 All notable changes to **Lemon** are documented in this file following [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.2.0] - 2026-12-27
+
+### Changed
+- **精装 Blender/Spline 级等轴测 3D 工作室重构 (`studio3dBuilders.ts` + `VisualOfficeStage.tsx`)**：
+  - 彻底移除浮空圆盘、裸露网格线 (`GridHelper`) 与放大遮挡 HUD 的 Three.js `Sprite` 名牌。
+  - 引入 `RoomEnvironment` PBR 环境反射、`30°` 等轴测摄影机、2048px 软阴影与 `RoundedBoxGeometry` 全倒角建筑与家具。
+  - 新增高分辨率程序化 Canvas 纹理：橡木地板 / 赛博暗夜磁砖 / 花园木栈道与草坪 / 美术馆水磨石 / 像素复古棋盘格、窗外天空/霓虹夜景、看板软木板、编织地毯与双屏 IDE 界面。
+  - 完整布置 L 型剖面墙体、落地全景采光窗与地面光斑、像素 Lemon 艺术挂画与黄铜画灯、满架书柜、L 型沙发休闲区、咖啡吧台与意式机、中央圆桌笔记本/咖啡杯及 5 套场景专属硬装。
+  - 重制 **3D 分层体素像素水果战队（彻底告别方块脑袋）**：柠檬 (`Lemon` 🍋)、水蜜桃 (`Peach` 🍑)、蓝莓 (`Blueberry` 🫐 皇冠萼片)、牛油果 (`Avocado` 🥑 梨形剖面 + 凸出 3D 果核)、草莓 (`Strawberry` 🍓)、甜橙 (`Orange` 🍊)，使用 14×14 有机像素轮廓经 `InstancedMesh` 立体浮雕挤出，配套 `NearestFilter` 透明底像素表情画布、可摆动四肢与球鞋、摸鱼 3D 咖啡杯、像素思考云朵与金星；5 种造型可作为配饰叠加在水果上（赛博护目镜 / 监听耳机 / 猫耳发箍 / 宇航透明头盔）。
+  - 修复圆桌角色 `lookAt()` 欧拉角翻转导致的 Blueberry 隐藏 Bug（改用 `YXZ` 纯偏航角旋转），并将圆桌座位改为舒适矮坐垫。
+  - 新增 **屏幕空间投影 DOM HTML 名牌标签**：固定像素大小绝不随缩放爆框，自动避让顶角状态胶囊与左下角色卡，支持静默模式与画幅放大/收起开关。
+- **确定性防穿模工位布局 (`computeStudioWorkstationSlots`)**：支持最多 12 位角色合理环绕排列，彻底避开书柜、咖啡吧台与沙发区，并配套单元测试。
+
 ## [1.1.0] - 2026-12-27
 
 ### Added

@@ -23,8 +23,10 @@
 - **知识笔记与日程管理**：Markdown 笔记库 + AI 结构化整理、行动项提取；时间轴日程 + 冲突自动检测。
 - **AI 虚拟公司 & 蜂巢多模型绑定（Model Hive）**：按汇报树管理水果战队，每位智能体可单独绑定不同的服务端大模型通道（Gemini、DeepSeek、OpenAI、OpenRouter 或本地局域网 Ollama）。
 - **智能体专属空间（Independent Spaces）**：每位智能体拥有物理隔离的本地工作空间 `data/agent-workspaces/<agentId>/`，独立保管专属长期记忆（偏好/事实/决策/避坑）、专属技能 SOP（支持一键启停）与专属文件柜（`.md`/`.txt`/`.json`）。执行任务或圆桌协作时自动注入置顶记忆与已启用技能。
-- **3D 可视化协作工作室（Three.js）**：内置零第三方素材依赖的交互式 3D 工作室，支持「日光创意工坊 / 清爽极简白模 / 暗夜算力空间」3 套主题；每位水果智能体拥有独立工位，参与协作时自动平滑移动至中央圆桌席，点击角色即可直达其专属空间。
-- **结伴办公 & 自动化工作流 & 服务网关**：多角色接力共创、SOP 流水线，以及对接自建 Go/Node 服务器和 Webhook 的安全中继层。
+- **3D 可视化协作工作室（Three.js · v1.2.0 精装等轴测）**：内置零第三方素材依赖的 **Spline/Blender 级 L 型剖面 3D 工作室**（`RoomEnvironment` PBR 反射、倒角建筑家具、程序化橡木/赛博/花园/美术馆/像素地板纹理、落地采光窗、书柜、沙发休闲区与咖啡吧台），提供 **5 套主题场景** 与 **5 种 Q 版潮玩角色模型**，支持 6 种鲜活性格、动态表情与 3D 摸鱼咖啡杯/思考气泡动作，并使用清晰不遮挡的屏幕空间 DOM 标签。
+- **结伴办公 & 自动化工作流 & 服务网关**：多角色实时流式群聊 (`POST /api/ai/cowork-stream`)、SOP 流水线、贡献统计看板，以及对接自建 Go/Node 服务器和 Webhook 的安全中继层。
+- **1 个 API Key 共享池与新手动画引导**：单个 Key 可无限多开/克隆不同性格与思考方式的角色，内置 Google AI Studio 风格 5 步互动引导动画。
+- **更新日志与运维手册**：详见 [CHANGELOG.md](./CHANGELOG.md) 与 [docs/CLUSTER_ROLLBACK_RUNBOOK.md](./docs/CLUSTER_ROLLBACK_RUNBOOK.md)。
 - **局域网多机算力集群 · 手机指挥台 & 自治调度（Autopilot）**：同一 Wi-Fi（或 Tailscale）手机打开即可一键向 7–8 台电脑并发/接力派单；支持**审批门禁（Approval Gate）**（先审批再执行 / 全自动立即开工）、**定时自治巡检/批处理**、**30 秒一行命令接入**真实 Node.js Worker（支持真实 `nvidia-smi` GPU 采集、本地 Ollama 与白名单脚本），并持久化保存配对状态至 `data/cluster-state.json`。
 - **本地优先 & 可选云同步**：默认无 Firebase 配置也可完整本地运行（`localStorage` 持久化）；按需填入自己的 Firebase 配置即可开启跨端云端同步。
 

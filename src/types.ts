@@ -205,3 +205,54 @@ export interface ChatMessage {
   content: string;
   timestamp: string;
 }
+
+export type AgentMemoryCategory = 'preference' | 'fact' | 'decision' | 'lesson';
+
+export interface AgentMemoryItem {
+  id: string;
+  title: string;
+  content: string;
+  category: AgentMemoryCategory;
+  pinned: boolean;
+  tags: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AgentSkillItem {
+  id: string;
+  name: string;
+  description: string;
+  trigger: string;
+  instructions: string;
+  enabled: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AgentWorkspaceFile {
+  name: string;
+  content: string;
+  sizeBytes: number;
+  updatedAt: string;
+}
+
+export interface AgentSpaceSnapshot {
+  agentId: string;
+  workspacePath: string;
+  memories: AgentMemoryItem[];
+  skills: AgentSkillItem[];
+  files: AgentWorkspaceFile[];
+  updatedAt: string;
+}
+
+export interface AgentSpaceSummary {
+  agentId: string;
+  workspacePath: string;
+  memoryCount: number;
+  pinnedMemoryCount: number;
+  skillCount: number;
+  enabledSkillCount: number;
+  fileCount: number;
+  updatedAt: string;
+}

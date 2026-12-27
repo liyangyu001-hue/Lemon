@@ -15,7 +15,7 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
-import { auth, db, googleProvider, handleFirestoreError, OperationType } from './firebase';
+import { auth, db, googleProvider, handleFirestoreError, isFirebaseConfigured, OperationType } from './firebase';
 import { createSeedWorkspace } from './seedData';
 import { BLUEPRINT_LIMITS, generateDocId } from '../utils/workspaceLogic';
 import type {
@@ -128,6 +128,10 @@ export function useWorkspaceStore() {
 
   // Listen to Firebase Auth state
   useEffect(() => {
+    if (!isFirebaseConfigured || !auth) {
+      setAuthReady(true);
+      return;
+    }
     const unsubscribe = onAuthStateChanged(auth, (nextUser) => {
       setUser(nextUser);
       setAuthReady(true);
@@ -407,6 +411,10 @@ export function useWorkspaceStore() {
 
   const signInWithGoogle = useCallback(async () => {
     setAuthError(null);
+    if (!isFirebaseConfigured || !auth) {
+      setAuthError('未配置 firebase-applet-config.json，当前运行在本地模式。如需云端同步，请参考 README 配置 Firebase。');
+      return;
+    }
     try {
       await signInWithPopup(auth, googleProvider);
     } catch (error) {
@@ -417,6 +425,7 @@ export function useWorkspaceStore() {
 
   const signOutUser = useCallback(async () => {
     setAuthError(null);
+    if (!isFirebaseConfigured || !auth) return;
     try {
       await signOut(auth);
       const local = loadLocalWorkspace();

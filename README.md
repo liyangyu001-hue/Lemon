@@ -1,14 +1,91 @@
-# Lemon 🍋 · 个人助手、多智能体公司与局域网算力集群
+<div align="center">
+
+# Lemon 🍋
+
+**个人助手 · 多智能体 AI 公司 · 蜂巢模型路由 · 局域网多机算力集群**
+
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
+[![CI](https://github.com/liyangyu001-hue/Lemon/actions/workflows/ci.yml/badge.svg)](https://github.com/liyangyu001-hue/Lemon/actions/workflows/ci.yml)
+![React 19](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=white)
+![Vite 8](https://img.shields.io/badge/Vite-8-646CFF?logo=vite&logoColor=white)
+![TypeScript](https://img.shields.io/badge/TypeScript-7-3178C6?logo=typescript&logoColor=white)
+![PWA Ready](https://img.shields.io/badge/PWA-Standalone-5A0FC8)
+
+</div>
 
 **Lemon** 是一个面向个人与一人公司的跨端（macOS / Windows / iOS / Android）协同工作台，融合了个人知识笔记、日程管理、智能对话、水果战队多智能体公司（**Lemon / Peach / Blueberry / Avocado**）、AI 模型蜂巢路由、局域网多机算力集群以及中间服务网关。
+
+---
 
 ## 核心能力
 
 - **个人执行中枢**：对话直接关联笔记、日程与公司任务，支持一键存为笔记或派发任务。
 - **知识笔记与日程管理**：Markdown 笔记库 + AI 结构化整理、行动项提取；时间轴日程 + 冲突自动检测。
 - **AI 虚拟公司 & 蜂巢多模型绑定（Model Hive）**：按汇报树管理水果战队，每位智能体可单独绑定不同的服务端大模型通道（Gemini、DeepSeek、OpenAI、OpenRouter 或本地局域网 Ollama）。
+- **智能体专属空间（Independent Spaces）**：每位智能体拥有物理隔离的本地工作空间 `data/agent-workspaces/<agentId>/`，独立保管专属长期记忆（偏好/事实/决策/避坑）、专属技能 SOP（支持一键启停）与专属文件柜（`.md`/`.txt`/`.json`）。执行任务或圆桌协作时自动注入置顶记忆与已启用技能。
+- **3D 可视化协作工作室（Three.js）**：内置零第三方素材依赖的交互式 3D 工作室，支持「日光创意工坊 / 清爽极简白模 / 暗夜算力空间」3 套主题；每位水果智能体拥有独立工位，参与协作时自动平滑移动至中央圆桌席，点击角色即可直达其专属空间。
 - **结伴办公 & 自动化工作流 & 服务网关**：多角色接力共创、SOP 流水线，以及对接自建 Go/Node 服务器和 Webhook 的安全中继层。
 - **局域网多机算力集群**：统一控制局域网内的多台 Windows / macOS / Linux 电脑，每台机器可动态切换「全核聚合」或「多体分化」隔离执行，支持跨机 DAG 接力协作，内置零依赖 Go / Node.js 守护脚本。
+- **本地优先 & 可选云同步**：默认无 Firebase 配置也可完整本地运行（`localStorage` 持久化）；按需填入自己的 Firebase 配置即可开启跨端云端同步。
+
+---
+
+## 快速本地启动
+
+前置环境：**Node.js >= 22**（推荐 **Node.js 24**，可直接运行 TypeScript 单元测试）。
+
+```bash
+# 1. 克隆仓库并安装依赖
+git clone https://github.com/liyangyu001-hue/Lemon.git
+cd Lemon
+npm install
+
+# 2. 复制环境变量模板（请勿提交 .env 到 Git）
+# macOS / Linux:
+cp .env.example .env
+# Windows PowerShell:
+# Copy-Item .env.example .env
+
+# 3. 在 .env 中填入 GEMINI_API_KEY（如需云端同步，再可选复制 Firebase 配置模板）
+# cp firebase-applet-config.example.json firebase-applet-config.json
+
+# 4. 启动全栈服务（默认 http://localhost:3000）
+npm run dev
+```
+
+---
+
+## 环境变量说明
+
+| 变量名 | 必填 | 默认值 | 说明 |
+| :--- | :---: | :--- | :--- |
+| `GEMINI_API_KEY` | 推荐 | 空 | 服务端调用 Gemini 模型的密钥 |
+| `GEMINI_MODEL` | 否 | `gemini-helium` | 服务端默认 Gemini 模型名覆盖 |
+| `PORT` | 否 | `3000` | 本地全栈服务监听端口 |
+| `APP_URL` | 否 | `http://localhost:3000` | 应用访问地址（用于回调与链接） |
+| `LEMON_CLUSTER_TOKEN` | 否 | 空 | 局域网物理机守护脚本配对 Bearer Token |
+| `OPENAI_API_KEY` / `OPENAI_BASE_URL` | 否 | `https://api.openai.com/v1` | Model Hive OpenAI 兼容通道 |
+| `DEEPSEEK_API_KEY` / `DEEPSEEK_BASE_URL` | 否 | `https://api.deepseek.com/v1` | Model Hive DeepSeek 通道 |
+| `OPENROUTER_API_KEY` | 否 | 空 | Model Hive OpenRouter 通道 |
+| `OLLAMA_BASE_URL` | 否 | 空 | 本地/局域网 Ollama 服务地址 |
+
+> 所有密钥仅保存在服务端环境变量中，绝不暴露给浏览器前端。
+
+---
+
+## 常用脚本
+
+| 命令 | 说明 |
+| :--- | :--- |
+| `npm run dev` | 启动全栈开发服务（`tsx server.ts`） |
+| `npm run start` | 启动服务端（`tsx server.ts`） |
+| `npm run build` | 使用 Vite 构建生产包（输出至 `dist/`） |
+| `npm run preview` | 预览生产构建产物 |
+| `npm run lint` | 执行 TypeScript 类型检查（`tsc --noEmit`） |
+| `npm test` | 运行单元逻辑测试（`node --test src/utils/*.test.ts`） |
+| `npm run clean` | 跨平台清理 `dist`、`dev-dist` 与 `server.js` |
+
+---
 
 ## 安装为独立桌面 / 手机 App（PWA Standalone）
 
@@ -19,23 +96,37 @@ Lemon 已内置完整的 PWA（Web App Manifest + Service Worker 离线支持）
 - **iOS（iPhone / iPad）**：用 Safari 打开后点击底部「分享 → 添加到主屏幕」，即以全屏独立 App 形态使用。
 - 如需进一步打包为原生 `.dmg` / `.exe` / `.ipa` / `.apk` 安装包，可直接使用 **Tauri 2** 或 **Capacitor** 包装构建后的 `dist/` 产物。
 
-## 快速本地启动
+---
 
-```bash
-# 1. 安装依赖
-npm install
+## 目录结构
 
-# 2. 配置环境变量（请勿提交 .env 到 Git）
-cp .env.example .env
-
-# 3. 可选：如需 Firebase 云端跨端同步，复制模板并填入自己的项目配置
-cp firebase-applet-config.example.json firebase-applet-config.json
-
-# 4. 启动全栈服务（端口 3000）
-npm run dev
+```text
+Lemon/
+├── server.ts                          # Express + Gemini / 多模型蜂巢代理 / 集群调度后端
+├── src/
+│   ├── App.tsx                        # 主工作台布局与导航
+│   ├── components/                    # 对话、笔记、日程、公司、专属空间、3D 工作室、集群等组件
+│   ├── hooks/                         # PWA 安装等自定义 Hook
+│   ├── lib/                           # 状态存储、API 客户端、可选 Firebase 适配、守护脚本模板
+│   └── utils/                         # 工作区 / 专属空间 / 集群调度纯函数 + node:test 单元测试
+├── data/agent-workspaces/             # 运行时自动生成的智能体隔离空间（已 gitignore）
+├── public/                            # PWA 图标资源
+├── firestore.rules                    # 可选 Firebase Firestore 安全规则
+├── .github/                           # CI 工作流与 Issue/PR 模板
+├── .env.example                       # 环境变量模板
+├── CONTRIBUTING.md                    # 贡献指南
+├── SECURITY.md                        # 安全策略
+└── LICENSE                            # MIT 协议
 ```
 
-## 隐私与安全说明
+---
 
-- `.env*` 与 `firebase-applet-config.json` 已加入 `.gitignore`，不会随代码推送到公开仓库。
-- 所有 AI 模型 API Key（`GEMINI_API_KEY`、`DEEPSEEK_API_KEY`、`OPENAI_API_KEY`、`OPENROUTER_API_KEY` 等）与局域网节点配对令牌（`LEMON_CLUSTER_TOKEN`）仅保存在服务端环境变量中，绝不暴露给浏览器前端。
+## 隐私与安全
+
+- `.env*`、`firebase-applet-config.json` 与 `dev-dist/` 已加入 `.gitignore`，不会随代码推送到公开仓库。
+- 安全策略与漏洞反馈渠道请查看 [SECURITY.md](./SECURITY.md)。
+
+## 参与贡献 & 开源协议
+
+- 欢迎提 Issue 或 Pull Request，详情见 [CONTRIBUTING.md](./CONTRIBUTING.md)。
+- 本项目基于 [MIT License](./LICENSE) 开源。

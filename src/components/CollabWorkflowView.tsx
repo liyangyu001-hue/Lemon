@@ -1,9 +1,11 @@
-import { useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   Activity,
   ArrowRight,
   BookmarkPlus,
   CheckCircle2,
+  Eye,
+  EyeOff,
   GitBranch,
   Play,
   Plus,
@@ -14,9 +16,11 @@ import {
 } from 'lucide-react';
 import { AgentAvatar } from './AgentAvatar';
 import { MarkdownView } from './MarkdownView';
+import { VisualOfficeStage } from './VisualOfficeStage';
 import {
   buildWorkspaceContextPayload,
   dispatchGatewayPayload,
+  fetchAgentSpaceSummaries,
   pingGatewayConnector,
   runCoworkTurn,
   runWorkflowStep,
@@ -24,6 +28,7 @@ import {
 import { generateDocId, validateWorkflowDraft } from '../utils/workspaceLogic';
 import type {
   AgentConfig,
+  AgentSpaceSummary,
   CompanyTask,
   ConnectorProtocol,
   CoworkMessage,
@@ -56,6 +61,7 @@ interface CollabWorkflowViewProps {
   onCreateConnector: (draft: Omit<ServerConnector, 'id' | 'lastStatus' | 'lastLatencyMs' | 'updatedAt'>) => ServerConnector;
   onUpdateConnector: (id: string, updates: Partial<Omit<ServerConnector, 'id'>>) => void;
   onDeleteConnector: (id: string) => void;
+  onOpenAgentSpace: (agentId: string) => void;
 }
 
 const MODE_LABELS: Record<CoworkMode, string> = {
@@ -95,9 +101,22 @@ export function CollabWorkflowView({
   onCreateConnector,
   onUpdateConnector,
   onDeleteConnector,
+  onOpenAgentSpace,
 }: CollabWorkflowViewProps) {
   const [subTab, setSubTab] = useState<'cowork' | 'workflows' | 'gateway'>('cowork');
+  const [showStudio, setShowStudio] = useState(true);
+  const [spaceSummaries, setSpaceSummaries] = useState<Record<string, AgentSpaceSummary>>({});
   const [toast, setToast] = useState<string | null>(null);
+
+  useEffect(() => {
+    fetchAgentSpaceSummaries()
+      .then((res) => {
+        const map: Record<string, AgentSpaceSummary> = {};
+        for (const s of res.summaries) map[s.agentId] = s;
+        setSpaceSummaries(map);
+      })
+      .catch(() => {});
+  }, []);
 
   // --- Co-Work Room State ---
   const [selectedSessionId, setSelectedSessionId] = useState<string>(coworkSessions[0]?.id || '');
@@ -156,6 +175,30 @@ export function CollabWorkflowView({
     () => coworkSessions.find((s) => s.id === selectedSessionId) || coworkSessions[0] || null,
     [coworkSessions, selectedSessionId]
   );
+
+  const latestSnippetsByAgent = useMemo(() => {
+    const map: Record<string, string> = {};
+    if (!activeSession) return map;
+    for (const msg of activeSession.messages) {
+      if (msg.senderType === 'agent' && msg.agentId) {
+        map[msg.agentId] = msg.content.replace(/\s+/g, ' ').slice(0, 60);
+      }
+    }
+    return map;
+  }, [activeSession]);
+
+  const handleToggleSessionParticipant = (agentId: string) => {
+    if (!activeSession) return;
+    const exists = activeSession.participantAgentIds.includes(agentId);
+    const next = exists
+      ? activeSession.participantAgentIds.filter((id) => id !== agentId)
+      : [...activeSession.participantAgentIds, agentId];
+    if (next.length === 0) {
+      flashToast('圆桌协作室至少需要保留 1 位智能体');
+      return;
+    }
+    void onUpdateCowork(activeSession.id, { participantAgentIds: next });
+  };
 
   const flashToast = (msg: string) => {
     setToast(msg);
@@ -513,7 +556,32 @@ export function CollabWorkflowView({
 
       {/* VIEW A: CO-WORK ROOM */}
       {subTab === 'cowork' && (
-        <div className="flex flex-col lg:flex-row gap-5">
+        <div className="space-y-4">
+          <div className="flex items-center justify-end">
+            <button
+              type="button"
+              onClick={() => setShowStudio((v) => !v)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-600 bg-white border border-slate-200 rounded-lg hover:bg-slate-50"
+            >
+              {showStudio ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+              {showStudio ? '收起 3D 工作室' : '展开 3D 工作室'}
+            </button>
+          </div>
+          {showStudio && (
+            <VisualOfficeStage
+              agents={agents}
+              activeCoworkAgentIds={activeSession?.participantAgentIds || agents.slice(0, 3).map((a) => a.id)}
+              coworkTopic={activeSession?.topic || '团队结伴协作'}
+              coworkMode={activeSession?.mode || 'relay'}
+              coworkRunning={coworkRunning}
+              latestSnippetsByAgent={latestSnippetsByAgent}
+              tasks={tasks}
+              spaceSummaries={spaceSummaries}
+              onOpenAgentSpace={onOpenAgentSpace}
+              onToggleParticipant={activeSession ? handleToggleSessionParticipant : undefined}
+            />
+          )}
+          <div className="flex flex-col lg:flex-row gap-5">
           {/* Left: Sessions List */}
           <aside className="w-full lg:w-72 shrink-0 bg-white border border-slate-200 rounded-xl overflow-hidden flex flex-col">
             <div className="p-4 border-b border-slate-200 flex items-center justify-between gap-2">
@@ -752,6 +820,7 @@ export function CollabWorkflowView({
               </>
             )}
           </section>
+          </div>
         </div>
       )}
 

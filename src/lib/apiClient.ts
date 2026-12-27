@@ -1,5 +1,11 @@
 import type {
   AgentConfig,
+  AgentMemoryCategory,
+  AgentMemoryItem,
+  AgentSkillItem,
+  AgentSpaceSnapshot,
+  AgentSpaceSummary,
+  AgentWorkspaceFile,
   ClusterJob,
   ClusterJobMode,
   ClusterNodeMode,
@@ -129,7 +135,7 @@ export async function fetchHiveProviders(): Promise<{ providers: HiveProviderInf
 }
 
 export async function runCompanyAgentTask(params: {
-  agent: Pick<AgentConfig, 'name' | 'role' | 'department' | 'systemPrompt' | 'skills'>;
+  agent: Pick<AgentConfig, 'name' | 'role' | 'department' | 'systemPrompt' | 'skills'> & { id?: string };
   task: Pick<CompanyTask, 'title' | 'description' | 'priority'>;
   companyName: string;
   companyMission: string;
@@ -302,5 +308,150 @@ export async function requestAiClusterPlan(params: {
   }>;
 }> {
   return postJson('/api/cluster/ai-plan', params);
+}
+
+// --- Per-Agent Isolated Workspace API (Memories / Skills / Files) ---
+
+export async function fetchAgentSpaceSummaries(): Promise<{ summaries: AgentSpaceSummary[] }> {
+  const res = await fetch('/api/agent-spaces');
+  const data = (await res.json().catch(() => ({}))) as {
+    error?: string;
+    summaries: AgentSpaceSummary[];
+  };
+  if (!res.ok) {
+    throw new Error(data.error || `获取智能体空间摘要失败（HTTP ${res.status}）`);
+  }
+  return data;
+}
+
+export async function fetchAgentSpace(
+  agent: Pick<AgentConfig, 'id' | 'name' | 'role' | 'department' | 'skills'>
+): Promise<{ space: AgentSpaceSnapshot }> {
+  const qs = new URLSearchParams({
+    name: agent.name,
+    role: agent.role,
+    department: agent.department,
+    skills: agent.skills.join(','),
+  });
+  const res = await fetch(`/api/agent-spaces/${encodeURIComponent(agent.id)}?${qs.toString()}`);
+  const data = (await res.json().catch(() => ({}))) as {
+    error?: string;
+    space: AgentSpaceSnapshot;
+  };
+  if (!res.ok) {
+    throw new Error(data.error || `读取智能体专属空间失败（HTTP ${res.status}）`);
+  }
+  return data;
+}
+
+export async function createAgentMemory(
+  agentId: string,
+  draft: { title: string; content: string; category: AgentMemoryCategory; pinned: boolean; tags?: string[] }
+): Promise<{ space: AgentSpaceSnapshot; memory: AgentMemoryItem }> {
+  return postJson(`/api/agent-spaces/${encodeURIComponent(agentId)}/memories`, draft);
+}
+
+export async function updateAgentMemory(
+  agentId: string,
+  memoryId: string,
+  updates: Partial<Pick<AgentMemoryItem, 'title' | 'content' | 'category' | 'pinned' | 'tags'>>
+): Promise<{ space: AgentSpaceSnapshot }> {
+  const res = await fetch(
+    `/api/agent-spaces/${encodeURIComponent(agentId)}/memories/${encodeURIComponent(memoryId)}`,
+    {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(updates),
+    }
+  );
+  const data = (await res.json().catch(() => ({}))) as { error?: string; space: AgentSpaceSnapshot };
+  if (!res.ok) throw new Error(data.error || `更新记忆失败（HTTP ${res.status}）`);
+  return data;
+}
+
+export async function deleteAgentMemory(
+  agentId: string,
+  memoryId: string
+): Promise<{ space: AgentSpaceSnapshot }> {
+  const res = await fetch(
+    `/api/agent-spaces/${encodeURIComponent(agentId)}/memories/${encodeURIComponent(memoryId)}`,
+    { method: 'DELETE' }
+  );
+  const data = (await res.json().catch(() => ({}))) as { error?: string; space: AgentSpaceSnapshot };
+  if (!res.ok) throw new Error(data.error || `删除记忆失败（HTTP ${res.status}）`);
+  return data;
+}
+
+export async function createAgentSkill(
+  agentId: string,
+  draft: { name: string; description: string; trigger: string; instructions: string; enabled?: boolean }
+): Promise<{ space: AgentSpaceSnapshot; skill: AgentSkillItem }> {
+  return postJson(`/api/agent-spaces/${encodeURIComponent(agentId)}/skills`, draft);
+}
+
+export async function updateAgentSkill(
+  agentId: string,
+  skillId: string,
+  updates: Partial<Pick<AgentSkillItem, 'name' | 'description' | 'trigger' | 'instructions' | 'enabled'>>
+): Promise<{ space: AgentSpaceSnapshot }> {
+  const res = await fetch(
+    `/api/agent-spaces/${encodeURIComponent(agentId)}/skills/${encodeURIComponent(skillId)}`,
+    {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(updates),
+    }
+  );
+  const data = (await res.json().catch(() => ({}))) as { error?: string; space: AgentSpaceSnapshot };
+  if (!res.ok) throw new Error(data.error || `更新技能失败（HTTP ${res.status}）`);
+  return data;
+}
+
+export async function deleteAgentSkill(
+  agentId: string,
+  skillId: string
+): Promise<{ space: AgentSpaceSnapshot }> {
+  const res = await fetch(
+    `/api/agent-spaces/${encodeURIComponent(agentId)}/skills/${encodeURIComponent(skillId)}`,
+    { method: 'DELETE' }
+  );
+  const data = (await res.json().catch(() => ({}))) as { error?: string; space: AgentSpaceSnapshot };
+  if (!res.ok) throw new Error(data.error || `删除技能失败（HTTP ${res.status}）`);
+  return data;
+}
+
+export async function saveAgentWorkspaceFile(
+  agentId: string,
+  fileName: string,
+  content: string
+): Promise<{ space: AgentSpaceSnapshot; file: AgentWorkspaceFile }> {
+  const res = await fetch(
+    `/api/agent-spaces/${encodeURIComponent(agentId)}/files/${encodeURIComponent(fileName)}`,
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ content }),
+    }
+  );
+  const data = (await res.json().catch(() => ({}))) as {
+    error?: string;
+    space: AgentSpaceSnapshot;
+    file: AgentWorkspaceFile;
+  };
+  if (!res.ok) throw new Error(data.error || `保存文件失败（HTTP ${res.status}）`);
+  return data;
+}
+
+export async function deleteAgentWorkspaceFile(
+  agentId: string,
+  fileName: string
+): Promise<{ space: AgentSpaceSnapshot }> {
+  const res = await fetch(
+    `/api/agent-spaces/${encodeURIComponent(agentId)}/files/${encodeURIComponent(fileName)}`,
+    { method: 'DELETE' }
+  );
+  const data = (await res.json().catch(() => ({}))) as { error?: string; space: AgentSpaceSnapshot };
+  if (!res.ok) throw new Error(data.error || `删除文件失败（HTTP ${res.status}）`);
+  return data;
 }
 

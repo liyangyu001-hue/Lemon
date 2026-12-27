@@ -5,6 +5,7 @@ import {
   Check,
   Cpu,
   Edit3,
+  FolderOpen,
   Play,
   Plus,
   Sparkles,
@@ -12,11 +13,13 @@ import {
   UserPlus,
 } from 'lucide-react';
 import { AgentAvatar } from './AgentAvatar';
+import { AgentSpacePanel } from './AgentSpacePanel';
 import { MarkdownView } from './MarkdownView';
 import {
   fetchHiveProviders,
   requestAutoAssign,
   runCompanyAgentTask,
+  saveAgentWorkspaceFile,
   type HiveProviderInfo,
 } from '../lib/apiClient';
 import {
@@ -49,6 +52,9 @@ interface CompanyViewProps {
   onUpdateTask: (id: string, updates: Partial<Pick<CompanyTask, 'title' | 'description' | 'assigneeAgentId' | 'priority' | 'status' | 'deliverable'>>) => Promise<void>;
   onDeleteTask: (id: string) => Promise<void>;
   onSaveDeliverableToNote: (draft: Omit<Note, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>) => Promise<Note>;
+  initialSubTab?: 'org' | 'tasks' | 'spaces';
+  focusedAgentId?: string | null;
+  onConsumeFocus?: () => void;
 }
 
 const AGENT_STATUS_LABELS: Record<AgentStatus, string> = {
@@ -83,8 +89,23 @@ export function CompanyView({
   onUpdateTask,
   onDeleteTask,
   onSaveDeliverableToNote,
+  initialSubTab,
+  focusedAgentId,
+  onConsumeFocus,
 }: CompanyViewProps) {
-  const [subTab, setSubTab] = useState<'org' | 'tasks'>('org');
+  const [subTab, setSubTab] = useState<'org' | 'tasks' | 'spaces'>(initialSubTab || 'org');
+  const [spaceAgentId, setSpaceAgentId] = useState<string>(focusedAgentId || agents[0]?.id || '');
+
+  useEffect(() => {
+    if (initialSubTab) setSubTab(initialSubTab);
+    if (focusedAgentId) setSpaceAgentId(focusedAgentId);
+    if (initialSubTab || focusedAgentId) onConsumeFocus?.();
+  }, [initialSubTab, focusedAgentId, onConsumeFocus]);
+
+  const openAgentSpace = (agentId: string) => {
+    setSpaceAgentId(agentId);
+    setSubTab('spaces');
+  };
   const [statusToast, setStatusToast] = useState<string | null>(null);
   const [hiveProviders, setHiveProviders] = useState<HiveProviderInfo[]>([]);
   const [hiveBindings, setHiveBindings] = useState<Record<string, { providerId: string; modelId: string }>>(() => {
@@ -277,6 +298,7 @@ export function CompanyView({
       const binding = hiveBindings[agent.id] || { providerId: 'gemini', modelId: 'gemini-helium' };
       const res = await runCompanyAgentTask({
         agent: {
+          id: agent.id,
           name: agent.name,
           role: agent.role,
           department: agent.department,
@@ -379,6 +401,14 @@ export function CompanyView({
               <option value="idle">待命</option>
               <option value="paused">已暂停</option>
             </select>
+            <button
+              type="button"
+              onClick={() => openAgentSpace(agent.id)}
+              className="inline-flex items-center gap-1 min-h-[36px] px-2.5 py-1 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-lg transition-colors whitespace-nowrap"
+            >
+              <FolderOpen className="w-3.5 h-3.5" />
+              专属空间
+            </button>
             {agents.length > 1 && (
               <button
                 type="button"
@@ -480,7 +510,7 @@ export function CompanyView({
           )}
 
           {/* Sub-view Switcher */}
-          <div className="grid grid-cols-2 w-full sm:w-auto sm:inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg self-start shrink-0">
+          <div className="grid grid-cols-3 w-full sm:w-auto sm:inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg self-start shrink-0">
             <button
               type="button"
               onClick={() => setSubTab('org')}
@@ -488,7 +518,16 @@ export function CompanyView({
                 subTab === 'org' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              组织架构与智能体
+              组织架构
+            </button>
+            <button
+              type="button"
+              onClick={() => setSubTab('spaces')}
+              className={`inline-flex items-center justify-center px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                subTab === 'spaces' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              专属空间
             </button>
             <button
               type="button"
@@ -497,7 +536,7 @@ export function CompanyView({
                 subTab === 'tasks' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              任务派单与执行（{tasks.length}）
+              任务执行（{tasks.length}）
             </button>
           </div>
         </div>
@@ -1015,6 +1054,28 @@ export function CompanyView({
                                 验收通过
                               </button>
                             )}
+                            {assignee && (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  const fileName = `deliverable-${task.id.slice(-8)}.md`;
+                                  try {
+                                    await saveAgentWorkspaceFile(
+                                      assignee.id,
+                                      fileName,
+                                      `# ${task.title}\n\n${task.deliverable}\n`
+                                    );
+                                    flashToast(`已存入 ${assignee.name} 的专属文件柜（${fileName}）`);
+                                  } catch (err) {
+                                    setRunError(err instanceof Error ? err.message : '存入文件柜失败');
+                                  }
+                                }}
+                                className="inline-flex items-center gap-1 text-xs font-medium text-slate-700 hover:underline"
+                              >
+                                <FolderOpen className="w-3.5 h-3.5" />
+                                存入文件柜
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={async () => {
@@ -1044,6 +1105,21 @@ export function CompanyView({
             </div>
           )}
         </section>
+      )}
+
+      {/* Sub-tab 3: Per-Agent Isolated Workspace (Memories / Skills / Files) */}
+      {subTab === 'spaces' && (
+        <AgentSpacePanel
+          agents={agents}
+          selectedAgentId={spaceAgentId || agents[0]?.id || ''}
+          onSelectAgent={setSpaceAgentId}
+          onSyncAgentSkills={async (agentId, skillNames) => {
+            if (skillNames.length > 0) {
+              await onUpdateAgent(agentId, { skills: skillNames.slice(0, 10) });
+            }
+          }}
+          onNotify={flashToast}
+        />
       )}
     </div>
   );

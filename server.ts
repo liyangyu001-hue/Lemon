@@ -1,9 +1,17 @@
 import 'dotenv/config';
 import crypto from 'crypto';
+import fs from 'fs';
 import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
+import {
+  buildAgentSpacePromptContext,
+  createDefaultAgentSpaceSeed,
+  sanitizeAgentId,
+  sanitizeWorkspaceFileName,
+  type AgentSpaceSeedMeta,
+} from './src/utils/agentSpaceLogic.ts';
 import {
   computeExecutionWaves,
   getRunnableSubTasks,
@@ -12,6 +20,12 @@ import {
 } from './src/utils/clusterLogic.ts';
 import { sanitizeId } from './src/utils/workspaceLogic.ts';
 import type {
+  AgentMemoryCategory,
+  AgentMemoryItem,
+  AgentSkillItem,
+  AgentSpaceSnapshot,
+  AgentSpaceSummary,
+  AgentWorkspaceFile,
   ClusterJob,
   ClusterJobMode,
   ClusterNodeMode,
@@ -26,12 +40,12 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT || 3000);
-const MODEL = 'gemini-helium';
+const MODEL = process.env.GEMINI_MODEL || 'gemini-helium';
 
 function getAiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) {
-    throw new Error('未检测到 GEMINI_API_KEY，请在 Settings > Secrets 中配置后再试。');
+    throw new Error('未检测到 GEMINI_API_KEY，请在本地 .env 文件或 AI Studio Secrets 中配置后再试。');
   }
   return new GoogleGenAI({
     apiKey,
@@ -481,11 +495,11 @@ async function createServer() {
     };
   }
 
-  // 4. AI Company Agent Task Execution (Routed through AI Model Hive)
+  // 4. AI Company Agent Task Execution (Routed through AI Model Hive + Agent Workspace Context)
   app.post('/api/ai/agent-run', async (req, res) => {
     try {
       const { agent, task, companyName, companyMission, hiveBinding } = req.body as {
-        agent?: { name: string; role: string; department: string; systemPrompt: string; skills: string[] };
+        agent?: { id?: string; name: string; role: string; department: string; systemPrompt: string; skills: string[] };
         task?: { title: string; description: string; priority: string };
         companyName?: string;
         companyMission?: string;
@@ -496,11 +510,30 @@ async function createServer() {
         return;
       }
 
+      const spaceContext = agent.id
+        ? buildAgentSpacePromptContext(
+            readAgentSpace(agent.id, {
+              agentId: agent.id,
+              name: agent.name,
+              role: agent.role,
+              department: agent.department,
+              defaultSkills: agent.skills,
+            })
+          )
+        : '';
+
       const result = await invokeHiveModel({
         providerId: hiveBinding?.providerId,
         modelId: hiveBinding?.modelId,
         input: `公司名称：${companyName || '个人智能公司'}\n公司目标：${companyMission || '高效协作与产品交付'}\n\n【收到分配的任务】\n标题：${task.title}\n优先级：${task.priority}\n任务说明：${task.description || '请结合你的岗位职责完成高质量交付。'}\n\n请直接输出完整、可审阅的中文工作交付物（包含：执行方案/核心产出、关键决策依据、下一步交接建议）。`,
-        systemInstruction: `你是 ${agent.name}，担任 ${agent.department} 的 ${agent.role}。核心技能：${agent.skills.join('、')}。\n岗位提示词：${agent.systemPrompt}\n请严格以该岗位的专业视角交付真实、高密度、可直接落地的结果。`,
+        systemInstruction: [
+          `你是 ${agent.name}，担任 ${agent.department} 的 ${agent.role}。核心技能：${agent.skills.join('、')}。`,
+          `岗位提示词：${agent.systemPrompt}`,
+          spaceContext,
+          '请严格以该岗位的专业视角交付真实、高密度、可直接落地的结果。',
+        ]
+          .filter(Boolean)
+          .join('\n\n'),
         thinkingLevel: 'medium',
       });
 
@@ -613,11 +646,26 @@ async function createServer() {
           .filter(Boolean)
           .join('\n\n');
 
+        const agentSpaceContext = buildAgentSpacePromptContext(
+          readAgentSpace(agent.id, {
+            agentId: agent.id,
+            name: agent.name,
+            role: agent.role,
+            department: agent.department,
+          }),
+          1200
+        );
+
         const interaction = await runInteractionWithRetry(() =>
           ai.interactions.create({
             model: MODEL,
             input: stepInput,
-            system_instruction: `你正在参与一场多智能体结伴办公会议。你的身份是 ${agent.name}（${agent.department} · ${agent.role}）。${agent.systemPrompt}`,
+            system_instruction: [
+              `你正在参与一场多智能体结伴办公会议。你的身份是 ${agent.name}（${agent.department} · ${agent.role}）。${agent.systemPrompt}`,
+              agentSpaceContext,
+            ]
+              .filter(Boolean)
+              .join('\n\n'),
             generation_config: { thinking_level: 'low' },
             store: false,
           })
@@ -1635,6 +1683,379 @@ async function createServer() {
     }
     job.updatedAt = new Date().toISOString();
     res.json({ ok: true, jobStatus: job.status });
+  });
+
+  // --- Per-Agent Isolated Workspaces (Memories / Skills / Files) ---
+  const AGENT_WORKSPACES_ROOT = path.resolve(__dirname, 'data', 'agent-workspaces');
+  const VALID_MEMORY_CATEGORIES = new Set<AgentMemoryCategory>([
+    'preference',
+    'fact',
+    'decision',
+    'lesson',
+  ]);
+
+  function resolveSafeAgentDir(agentId: string): { safeId: string; dir: string; filesDir: string } {
+    const safeId = sanitizeAgentId(agentId);
+    const dir = path.resolve(AGENT_WORKSPACES_ROOT, safeId);
+    if (!dir.startsWith(AGENT_WORKSPACES_ROOT + path.sep)) {
+      throw new Error('非法的智能体工作空间路径');
+    }
+    return {
+      safeId,
+      dir,
+      filesDir: path.resolve(dir, 'files'),
+    };
+  }
+
+  function resolveSafeWorkspaceFilePath(agentId: string, rawFileName: string): { safeId: string; fileName: string; filePath: string } | null {
+    const { safeId, filesDir } = resolveSafeAgentDir(agentId);
+    const fileName = sanitizeWorkspaceFileName(rawFileName);
+    if (!fileName) return null;
+    const filePath = path.resolve(filesDir, fileName);
+    if (!filePath.startsWith(filesDir + path.sep)) return null;
+    return { safeId, fileName, filePath };
+  }
+
+  function readJsonFile<T>(filePath: string, fallback: T): T {
+    try {
+      if (!fs.existsSync(filePath)) return fallback;
+      const raw = fs.readFileSync(filePath, 'utf8');
+      return JSON.parse(raw) as T;
+    } catch {
+      return fallback;
+    }
+  }
+
+  function writeJsonFile(filePath: string, data: unknown): void {
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    fs.writeFileSync(filePath, JSON.stringify(data, null, 2), 'utf8');
+  }
+
+  function ensureAgentSpace(agentId: string, seedMeta?: Partial<AgentSpaceSeedMeta>): {
+    safeId: string;
+    dir: string;
+    filesDir: string;
+  } {
+    const paths = resolveSafeAgentDir(agentId);
+    const profilePath = path.join(paths.dir, 'profile.json');
+    const memoriesPath = path.join(paths.dir, 'memories.json');
+    const skillsPath = path.join(paths.dir, 'skills.json');
+
+    const alreadyInitialized = fs.existsSync(profilePath) && fs.existsSync(memoriesPath) && fs.existsSync(skillsPath);
+    fs.mkdirSync(paths.filesDir, { recursive: true });
+
+    if (!alreadyInitialized) {
+      const seed = createDefaultAgentSpaceSeed({
+        agentId: paths.safeId,
+        name: seedMeta?.name,
+        role: seedMeta?.role,
+        department: seedMeta?.department,
+        defaultSkills: seedMeta?.defaultSkills,
+      });
+      const now = new Date().toISOString();
+      if (!fs.existsSync(profilePath)) {
+        writeJsonFile(profilePath, {
+          agentId: paths.safeId,
+          name: seedMeta?.name || paths.safeId,
+          role: seedMeta?.role || '',
+          department: seedMeta?.department || '',
+          createdAt: now,
+          updatedAt: now,
+        });
+      }
+      if (!fs.existsSync(memoriesPath)) writeJsonFile(memoriesPath, seed.memories);
+      if (!fs.existsSync(skillsPath)) writeJsonFile(skillsPath, seed.skills);
+      for (const f of seed.files) {
+        const target = path.resolve(paths.filesDir, f.name);
+        if (target.startsWith(paths.filesDir + path.sep) && !fs.existsSync(target)) {
+          fs.writeFileSync(target, f.content, 'utf8');
+        }
+      }
+    }
+    return paths;
+  }
+
+  function readAgentSpace(agentId: string, seedMeta?: Partial<AgentSpaceSeedMeta>): AgentSpaceSnapshot {
+    const paths = ensureAgentSpace(agentId, seedMeta);
+    const memories = readJsonFile<AgentMemoryItem[]>(path.join(paths.dir, 'memories.json'), []);
+    const skills = readJsonFile<AgentSkillItem[]>(path.join(paths.dir, 'skills.json'), []);
+
+    const files: AgentWorkspaceFile[] = [];
+    if (fs.existsSync(paths.filesDir)) {
+      const entries = fs.readdirSync(paths.filesDir, { withFileTypes: true });
+      for (const entry of entries) {
+        if (!entry.isFile()) continue;
+        const safeName = sanitizeWorkspaceFileName(entry.name);
+        if (!safeName) continue;
+        const fullPath = path.resolve(paths.filesDir, safeName);
+        if (!fullPath.startsWith(paths.filesDir + path.sep)) continue;
+        const stat = fs.statSync(fullPath);
+        const content = fs.readFileSync(fullPath, 'utf8');
+        files.push({
+          name: safeName,
+          content,
+          sizeBytes: stat.size,
+          updatedAt: stat.mtime.toISOString(),
+        });
+      }
+      files.sort((a, b) => a.name.localeCompare(b.name));
+    }
+
+    const timestamps = [
+      ...memories.map((m) => m.updatedAt),
+      ...skills.map((s) => s.updatedAt),
+      ...files.map((f) => f.updatedAt),
+    ].sort();
+    const updatedAt = timestamps[timestamps.length - 1] || new Date().toISOString();
+
+    return {
+      agentId: paths.safeId,
+      workspacePath: `data/agent-workspaces/${paths.safeId}/`,
+      memories,
+      skills,
+      files,
+      updatedAt,
+    };
+  }
+
+  function listAgentSpaceSummaries(): AgentSpaceSummary[] {
+    if (!fs.existsSync(AGENT_WORKSPACES_ROOT)) return [];
+    const entries = fs.readdirSync(AGENT_WORKSPACES_ROOT, { withFileTypes: true });
+    return entries
+      .filter((e) => e.isDirectory())
+      .map((e) => {
+        const snap = readAgentSpace(e.name);
+        return {
+          agentId: snap.agentId,
+          workspacePath: snap.workspacePath,
+          memoryCount: snap.memories.length,
+          pinnedMemoryCount: snap.memories.filter((m) => m.pinned).length,
+          skillCount: snap.skills.length,
+          enabledSkillCount: snap.skills.filter((s) => s.enabled).length,
+          fileCount: snap.files.length,
+          updatedAt: snap.updatedAt,
+        };
+      });
+  }
+
+  app.get('/api/agent-spaces', (_req, res) => {
+    try {
+      res.json({ summaries: listAgentSpaceSummaries() });
+    } catch (error) {
+      res.status(500).json({ error: error instanceof Error ? error.message : '读取智能体空间列表失败。' });
+    }
+  });
+
+  app.get('/api/agent-spaces/:agentId', (req, res) => {
+    try {
+      const skillsQuery = typeof req.query.skills === 'string'
+        ? req.query.skills.split(',').map((s) => s.trim()).filter(Boolean)
+        : undefined;
+      const space = readAgentSpace(req.params.agentId, {
+        name: typeof req.query.name === 'string' ? req.query.name : undefined,
+        role: typeof req.query.role === 'string' ? req.query.role : undefined,
+        department: typeof req.query.department === 'string' ? req.query.department : undefined,
+        defaultSkills: skillsQuery,
+      });
+      res.json({ space });
+    } catch (error) {
+      res.status(400).json({ error: error instanceof Error ? error.message : '读取智能体空间失败。' });
+    }
+  });
+
+  app.post('/api/agent-spaces/:agentId/memories', (req, res) => {
+    try {
+      const { title, content, category, pinned, tags } = req.body as {
+        title?: string;
+        content?: string;
+        category?: string;
+        pinned?: boolean;
+        tags?: string[];
+      };
+      if (!title?.trim() || !content?.trim()) {
+        res.status(400).json({ error: '记忆标题和内容不能为空。' });
+        return;
+      }
+      const paths = ensureAgentSpace(req.params.agentId);
+      const memoriesPath = path.join(paths.dir, 'memories.json');
+      const memories = readJsonFile<AgentMemoryItem[]>(memoriesPath, []);
+      const now = new Date().toISOString();
+      const safeCat: AgentMemoryCategory =
+        category && VALID_MEMORY_CATEGORIES.has(category as AgentMemoryCategory)
+          ? (category as AgentMemoryCategory)
+          : 'fact';
+      const memory: AgentMemoryItem = {
+        id: `mem_${crypto.randomBytes(4).toString('hex')}`,
+        title: title.trim().slice(0, 100),
+        content: content.trim().slice(0, 2000),
+        category: safeCat,
+        pinned: Boolean(pinned),
+        tags: Array.isArray(tags)
+          ? tags.map((t) => String(t).trim()).filter(Boolean).slice(0, 8)
+          : [],
+        createdAt: now,
+        updatedAt: now,
+      };
+      memories.unshift(memory);
+      writeJsonFile(memoriesPath, memories);
+      res.json({ space: readAgentSpace(paths.safeId), memory });
+    } catch (error) {
+      res.status(500).json({ error: error instanceof Error ? error.message : '新增记忆失败。' });
+    }
+  });
+
+  app.patch('/api/agent-spaces/:agentId/memories/:memoryId', (req, res) => {
+    try {
+      const paths = ensureAgentSpace(req.params.agentId);
+      const memoriesPath = path.join(paths.dir, 'memories.json');
+      const memories = readJsonFile<AgentMemoryItem[]>(memoriesPath, []);
+      const target = memories.find((m) => m.id === req.params.memoryId);
+      if (!target) {
+        res.status(404).json({ error: '未找到指定记忆条目。' });
+        return;
+      }
+      const { title, content, category, pinned, tags } = req.body as Partial<AgentMemoryItem>;
+      if (typeof title === 'string' && title.trim()) target.title = title.trim().slice(0, 100);
+      if (typeof content === 'string' && content.trim()) target.content = content.trim().slice(0, 2000);
+      if (category && VALID_MEMORY_CATEGORIES.has(category)) target.category = category;
+      if (typeof pinned === 'boolean') target.pinned = pinned;
+      if (Array.isArray(tags)) {
+        target.tags = tags.map((t) => String(t).trim()).filter(Boolean).slice(0, 8);
+      }
+      target.updatedAt = new Date().toISOString();
+      writeJsonFile(memoriesPath, memories);
+      res.json({ space: readAgentSpace(paths.safeId) });
+    } catch (error) {
+      res.status(500).json({ error: error instanceof Error ? error.message : '更新记忆失败。' });
+    }
+  });
+
+  app.delete('/api/agent-spaces/:agentId/memories/:memoryId', (req, res) => {
+    try {
+      const paths = ensureAgentSpace(req.params.agentId);
+      const memoriesPath = path.join(paths.dir, 'memories.json');
+      const memories = readJsonFile<AgentMemoryItem[]>(memoriesPath, []);
+      const next = memories.filter((m) => m.id !== req.params.memoryId);
+      writeJsonFile(memoriesPath, next);
+      res.json({ space: readAgentSpace(paths.safeId) });
+    } catch (error) {
+      res.status(500).json({ error: error instanceof Error ? error.message : '删除记忆失败。' });
+    }
+  });
+
+  app.post('/api/agent-spaces/:agentId/skills', (req, res) => {
+    try {
+      const { name, description, trigger, instructions, enabled } = req.body as {
+        name?: string;
+        description?: string;
+        trigger?: string;
+        instructions?: string;
+        enabled?: boolean;
+      };
+      if (!name?.trim() || !instructions?.trim()) {
+        res.status(400).json({ error: '技能名称和执行要点不能为空。' });
+        return;
+      }
+      const paths = ensureAgentSpace(req.params.agentId);
+      const skillsPath = path.join(paths.dir, 'skills.json');
+      const skills = readJsonFile<AgentSkillItem[]>(skillsPath, []);
+      const now = new Date().toISOString();
+      const skill: AgentSkillItem = {
+        id: `sk_${crypto.randomBytes(4).toString('hex')}`,
+        name: name.trim().slice(0, 60),
+        description: String(description || '').trim().slice(0, 240),
+        trigger: String(trigger || '').trim().slice(0, 120),
+        instructions: instructions.trim().slice(0, 3000),
+        enabled: enabled !== false,
+        createdAt: now,
+        updatedAt: now,
+      };
+      skills.unshift(skill);
+      writeJsonFile(skillsPath, skills);
+      res.json({ space: readAgentSpace(paths.safeId), skill });
+    } catch (error) {
+      res.status(500).json({ error: error instanceof Error ? error.message : '新增技能失败。' });
+    }
+  });
+
+  app.patch('/api/agent-spaces/:agentId/skills/:skillId', (req, res) => {
+    try {
+      const paths = ensureAgentSpace(req.params.agentId);
+      const skillsPath = path.join(paths.dir, 'skills.json');
+      const skills = readJsonFile<AgentSkillItem[]>(skillsPath, []);
+      const target = skills.find((s) => s.id === req.params.skillId);
+      if (!target) {
+        res.status(404).json({ error: '未找到指定技能。' });
+        return;
+      }
+      const { name, description, trigger, instructions, enabled } = req.body as Partial<AgentSkillItem>;
+      if (typeof name === 'string' && name.trim()) target.name = name.trim().slice(0, 60);
+      if (typeof description === 'string') target.description = description.trim().slice(0, 240);
+      if (typeof trigger === 'string') target.trigger = trigger.trim().slice(0, 120);
+      if (typeof instructions === 'string' && instructions.trim()) {
+        target.instructions = instructions.trim().slice(0, 3000);
+      }
+      if (typeof enabled === 'boolean') target.enabled = enabled;
+      target.updatedAt = new Date().toISOString();
+      writeJsonFile(skillsPath, skills);
+      res.json({ space: readAgentSpace(paths.safeId) });
+    } catch (error) {
+      res.status(500).json({ error: error instanceof Error ? error.message : '更新技能失败。' });
+    }
+  });
+
+  app.delete('/api/agent-spaces/:agentId/skills/:skillId', (req, res) => {
+    try {
+      const paths = ensureAgentSpace(req.params.agentId);
+      const skillsPath = path.join(paths.dir, 'skills.json');
+      const skills = readJsonFile<AgentSkillItem[]>(skillsPath, []);
+      const next = skills.filter((s) => s.id !== req.params.skillId);
+      writeJsonFile(skillsPath, next);
+      res.json({ space: readAgentSpace(paths.safeId) });
+    } catch (error) {
+      res.status(500).json({ error: error instanceof Error ? error.message : '删除技能失败。' });
+    }
+  });
+
+  app.put('/api/agent-spaces/:agentId/files/:fileName', (req, res) => {
+    try {
+      ensureAgentSpace(req.params.agentId);
+      const resolved = resolveSafeWorkspaceFilePath(req.params.agentId, req.params.fileName);
+      if (!resolved) {
+        res.status(400).json({ error: '文件名不合法，仅允许 .md / .txt / .json 文件。' });
+        return;
+      }
+      const { content } = req.body as { content?: string };
+      const safeContent = String(content ?? '').slice(0, 100_000);
+      fs.writeFileSync(resolved.filePath, safeContent, 'utf8');
+      const stat = fs.statSync(resolved.filePath);
+      const file: AgentWorkspaceFile = {
+        name: resolved.fileName,
+        content: safeContent,
+        sizeBytes: stat.size,
+        updatedAt: stat.mtime.toISOString(),
+      };
+      res.json({ space: readAgentSpace(resolved.safeId), file });
+    } catch (error) {
+      res.status(500).json({ error: error instanceof Error ? error.message : '保存文件失败。' });
+    }
+  });
+
+  app.delete('/api/agent-spaces/:agentId/files/:fileName', (req, res) => {
+    try {
+      ensureAgentSpace(req.params.agentId);
+      const resolved = resolveSafeWorkspaceFilePath(req.params.agentId, req.params.fileName);
+      if (!resolved) {
+        res.status(400).json({ error: '文件名不合法。' });
+        return;
+      }
+      if (fs.existsSync(resolved.filePath)) {
+        fs.unlinkSync(resolved.filePath);
+      }
+      res.json({ space: readAgentSpace(resolved.safeId) });
+    } catch (error) {
+      res.status(500).json({ error: error instanceof Error ? error.message : '删除文件失败。' });
+    }
   });
 
   // Mount Vite middleware in dev, or serve static dist in production

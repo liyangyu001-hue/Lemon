@@ -11,7 +11,7 @@ import {
   validateEventDraft,
   validateNoteDraft,
   validateWorkflowDraft,
-} from './workspaceLogic';
+} from './workspaceLogic.ts';
 import type { AgentConfig, CompanyTask, Note, ScheduleEvent } from '../types';
 
 const now = '2026-12-27T08:00:00.000Z';

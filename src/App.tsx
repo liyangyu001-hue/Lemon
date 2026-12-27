@@ -40,6 +40,14 @@ const NAV_ITEMS: Array<{
 function WorkspaceApp() {
   const store = useWorkspaceStore();
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('chat');
+  const [companySubTab, setCompanySubTab] = useState<'org' | 'tasks' | 'spaces' | undefined>(undefined);
+  const [focusedAgentId, setFocusedAgentId] = useState<string | null>(null);
+
+  const handleOpenAgentSpace = (agentId: string) => {
+    setFocusedAgentId(agentId);
+    setCompanySubTab('spaces');
+    setActiveTab('company');
+  };
 
   const currentNav = NAV_ITEMS.find((item) => item.id === activeTab) || NAV_ITEMS[0];
 
@@ -253,6 +261,12 @@ function WorkspaceApp() {
               onUpdateTask={store.updateTask}
               onDeleteTask={store.deleteTask}
               onSaveDeliverableToNote={store.createNote}
+              initialSubTab={companySubTab}
+              focusedAgentId={focusedAgentId}
+              onConsumeFocus={() => {
+                setCompanySubTab(undefined);
+                setFocusedAgentId(null);
+              }}
             />
           )}
 
@@ -275,6 +289,7 @@ function WorkspaceApp() {
               onCreateConnector={store.createConnector}
               onUpdateConnector={store.updateConnector}
               onDeleteConnector={store.deleteConnector}
+              onOpenAgentSpace={handleOpenAgentSpace}
             />
           )}
           {activeTab === 'cluster' && (

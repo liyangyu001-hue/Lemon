@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Brain,
   Building2,
   Calendar,
   Cpu,
@@ -9,12 +10,21 @@ import {
   MessageSquare,
   Search,
   Settings,
+  ShieldAlert,
   Sparkles,
   Users,
   X,
   Zap,
 } from 'lucide-react';
-import type { AgentConfig, Note, WorkspaceTab } from '../types';
+import type { AgentConfig, LanMachine, Note, WorkspaceTab } from '../types';
+import type { AiBrainStatus } from '../lib/apiClient';
+import {
+  getCapabilitiesByGroup,
+  getCapabilityGroups,
+  getCapabilityManifest,
+  getQuickComposerChips,
+  type CapabilityGroupId,
+} from '../utils/capabilitiesLogic';
 
 interface CommandItem {
   id: string;
@@ -31,17 +41,39 @@ interface CommandPaletteProps {
   onClose: () => void;
   agents: AgentConfig[];
   notes: Note[];
+  brainStatus?: AiBrainStatus | null;
+  realMachines?: LanMachine[];
+  pendingApprovalCount?: number;
+  statusSyncOk?: boolean;
   onNavigate: (tab: WorkspaceTab) => void;
   onOpenSettings: () => void;
   onStartChatDraft: (draft: string) => void;
   onOpenAgentSpace: (agentId: string) => void;
 }
 
+const GROUP_ICONS: Record<CapabilityGroupId, typeof Users> = {
+  roles: Sparkles,
+  council: Users,
+  cluster: Cpu,
+  memory: Brain,
+};
+
+const GROUP_CARD_STYLES: Record<CapabilityGroupId, string> = {
+  roles: 'bg-slate-50 border-slate-200 hover:bg-slate-100 text-slate-900',
+  council: 'bg-amber-50/80 border-amber-200 hover:bg-amber-100/80 text-amber-950',
+  cluster: 'bg-blue-50/80 border-blue-200 hover:bg-blue-100/80 text-blue-950',
+  memory: 'bg-emerald-50/80 border-emerald-200 hover:bg-emerald-100/80 text-emerald-950',
+};
+
 export function CommandPalette({
   open,
   onClose,
   agents,
   notes,
+  brainStatus = null,
+  realMachines = [],
+  pendingApprovalCount = 0,
+  statusSyncOk = true,
   onNavigate,
   onOpenSettings,
   onStartChatDraft,
@@ -50,6 +82,19 @@ export function CommandPalette({
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
+
+  const manifest = useMemo(() => getCapabilityManifest(), []);
+  const capGroups = useMemo(() => getCapabilityGroups(), []);
+  const quickChips = useMemo(() => getQuickComposerChips(agents), [agents]);
+
+  const realOnline = useMemo(
+    () => realMachines.filter((m) => m.status !== 'offline').length,
+    [realMachines]
+  );
+  const realOffline = useMemo(
+    () => realMachines.filter((m) => m.status === 'offline').length,
+    [realMachines]
+  );
 
   const items = useMemo<CommandItem[]>(() => {
     const list: CommandItem[] = [
@@ -129,8 +174,8 @@ export function CommandPalette({
         id: 'nav_cluster',
         group: '页面导航',
         label: '局域网算力集群',
-        hint: '多机指挥中心、真机节点与审批队列',
-        keywords: '集群 算力 电脑 手机 cluster lan',
+        hint: '真机节点、版本对账回滚与审批队列',
+        keywords: '集群 算力 电脑 手机 版本 回滚 cluster lan',
         icon: Cpu,
         action: () => onNavigate('cluster'),
       },
@@ -150,7 +195,7 @@ export function CommandPalette({
         id: `ag_space_${ag.id}`,
         group: '智能体协作',
         label: `打开 ${ag.name} 专属空间`,
-        hint: `查看记忆、技能与工作区文件`,
+        hint: '查看记忆、技能与工作区文件',
         keywords: `${ag.name} ${ag.role} 空间 记忆 技能 space`,
         icon: FolderOpen,
         action: () => onOpenAgentSpace(ag.id),
@@ -174,7 +219,7 @@ export function CommandPalette({
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return items.slice(0, 14);
+    if (!q) return items.slice(0, 12);
     return items.filter(
       (it) =>
         it.label.toLowerCase().includes(q) ||
@@ -224,18 +269,73 @@ export function CommandPalette({
 
   if (!open) return null;
 
+  const handleSelectGroupCard = (groupId: CapabilityGroupId) => {
+    const first = getCapabilitiesByGroup(groupId)[0];
+    if (!first) return;
+    if (first.examplePrompt) {
+      onStartChatDraft(first.examplePrompt);
+    } else if (first.commandPrefix) {
+      onStartChatDraft(first.commandPrefix);
+    } else {
+      onNavigate(first.targetTab);
+    }
+    onClose();
+  };
+
   return (
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="全局快速指令面板"
-      className="fixed inset-0 z-50 flex items-end sm:items-start justify-center bg-slate-900/40 backdrop-blur-[2px] p-0 sm:pt-[12vh] sm:px-4"
+      aria-label="Lemon 统一能力面板"
+      className="fixed inset-0 z-50 flex items-end sm:items-start justify-center bg-slate-900/45 backdrop-blur-[2px] p-0 sm:pt-[9vh] sm:px-4"
       onClick={onClose}
     >
       <div
-        className="w-full sm:max-w-xl bg-white rounded-t-2xl sm:rounded-2xl shadow-2xl border border-slate-200 overflow-hidden max-h-[82vh] flex flex-col"
+        className="w-full sm:max-w-2xl bg-white rounded-t-2xl sm:rounded-2xl shadow-2xl border border-slate-200 overflow-hidden max-h-[85vh] flex flex-col"
         onClick={(e) => e.stopPropagation()}
       >
+        {/* Live Honest Brain + 3-State Real Cluster Strip (Avocado B3) */}
+        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 bg-slate-900 text-white text-[11px]">
+          <div className="flex items-center gap-2 min-w-0">
+            <img
+              src="/pwa-192x192.png"
+              alt="Lemon"
+              className="w-5 h-5 rounded border border-amber-300/60 bg-amber-50 p-0.5 shrink-0"
+              style={{ imageRendering: 'pixelated' }}
+            />
+            <span className="font-semibold tracking-tight">Lemon 能力面板</span>
+            <span className="px-1.5 py-0.5 rounded bg-white/15 font-mono text-[10px]">
+              v{manifest.version}
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1">
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${
+                  !statusSyncOk ? 'bg-rose-400 animate-pulse' : brainStatus?.ready ? 'bg-emerald-400' : 'bg-amber-400'
+                }`}
+              />
+              {!statusSyncOk
+                ? '重连中'
+                : brainStatus?.ready
+                  ? `${brainStatus.activeProviderName}`
+                  : '未配密钥'}
+            </span>
+            <span className="text-white/30">|</span>
+            <span className="text-emerald-300">在线 {realOnline}</span>
+            <span className={realOffline > 0 ? 'text-rose-300 font-semibold' : 'text-white/50'}>
+              离线 {realOffline}
+            </span>
+            {pendingApprovalCount > 0 && (
+              <span className="inline-flex items-center gap-0.5 text-amber-300 font-semibold">
+                <ShieldAlert className="w-3 h-3" />
+                待确认 {pendingApprovalCount}
+              </span>
+            )}
+          </div>
+        </div>
+
+        {/* Search Bar */}
         <div className="flex items-center gap-3 px-4 py-3.5 border-b border-slate-200">
           <Search className="w-4 h-4 text-slate-400 shrink-0" />
           <input
@@ -243,7 +343,7 @@ export function CommandPalette({
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="搜索功能、@角色、记忆空间，或输入「圆桌 / 集群」..."
+            placeholder="搜索功能、@角色、记忆空间，或点击下方能力卡片..."
             className="flex-1 bg-transparent text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none"
           />
           <kbd className="hidden sm:inline-flex items-center px-1.5 py-0.5 text-[10px] font-mono text-slate-500 bg-slate-100 border border-slate-200 rounded">
@@ -251,7 +351,7 @@ export function CommandPalette({
           </kbd>
           <button
             type="button"
-            aria-label="关闭命令面板"
+            aria-label="关闭能力面板"
             onClick={onClose}
             className="p-1 text-slate-400 hover:text-slate-700 rounded-md"
           >
@@ -259,85 +359,99 @@ export function CommandPalette({
           </button>
         </div>
 
-        {/* Thumb-friendly quick chips for single-hand mobile dispatch */}
+        {/* Unified Single-Source Quick Chips */}
         <div className="flex items-center gap-2 px-4 py-2.5 bg-slate-50/80 border-b border-slate-100 overflow-x-auto">
-          <button
-            type="button"
-            onClick={() => {
-              onStartChatDraft('/圆桌 ');
-              onClose();
-            }}
-            className="px-3 py-1.5 text-xs font-medium text-amber-800 bg-amber-100 hover:bg-amber-200 rounded-full whitespace-nowrap shrink-0"
-          >
-            /圆桌 全体讨论
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              onStartChatDraft('/集群 ');
-              onClose();
-            }}
-            className="px-3 py-1.5 text-xs font-medium text-blue-800 bg-blue-100 hover:bg-blue-200 rounded-full whitespace-nowrap shrink-0"
-          >
-            /集群 派发算力
-          </button>
-          {agents.slice(0, 4).map((ag) => (
+          {quickChips.map((chip) => (
             <button
-              key={ag.id}
+              key={chip.id}
               type="button"
               onClick={() => {
-                onStartChatDraft(`@${ag.name} `);
+                onStartChatDraft(chip.prefix);
                 onClose();
               }}
-              className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:border-slate-300 rounded-full whitespace-nowrap shrink-0"
+              className={`px-3 py-1.5 text-xs font-medium rounded-full whitespace-nowrap shrink-0 border transition-colors ${
+                chip.group === 'council'
+                  ? 'text-amber-900 bg-amber-100 border-amber-200 hover:bg-amber-200'
+                  : chip.group === 'cluster'
+                    ? 'text-blue-900 bg-blue-100 border-blue-200 hover:bg-blue-200'
+                    : 'text-slate-700 bg-white border-slate-200 hover:border-slate-300'
+              }`}
             >
-              @{ag.name}
+              {chip.label}
             </button>
           ))}
         </div>
 
-        <ul className="flex-1 overflow-y-auto py-2">
-          {filtered.length === 0 ? (
-            <li className="px-5 py-8 text-center text-sm text-slate-500">
-              未找到匹配项，试试输入「圆桌」「集群」或角色名字。
-            </li>
-          ) : (
-            filtered.map((item, idx) => {
-              const Icon = item.icon;
-              const active = idx === activeIndex;
-              return (
-                <li key={item.id}>
+        {/* Body */}
+        <div className="flex-1 overflow-y-auto">
+          {/* 4 Visual Capability Discovery Cards (visible when query is empty) */}
+          {!query.trim() && (
+            <div className="p-3 border-b border-slate-100 grid grid-cols-2 gap-2">
+              {capGroups.map((grp) => {
+                const Icon = GROUP_ICONS[grp.id];
+                return (
                   <button
+                    key={grp.id}
                     type="button"
-                    onMouseEnter={() => setActiveIndex(idx)}
-                    onClick={() => {
-                      item.action();
-                      onClose();
-                    }}
-                    className={`w-full flex items-center gap-3 px-4 py-3 text-left transition-colors ${
-                      active ? 'bg-slate-100 text-slate-900' : 'text-slate-700 hover:bg-slate-50'
-                    }`}
+                    onClick={() => handleSelectGroupCard(grp.id)}
+                    className={`p-3 rounded-xl border text-left transition-colors ${GROUP_CARD_STYLES[grp.id]}`}
                   >
-                    <span
-                      className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
-                        active ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-600'
+                    <div className="flex items-center gap-1.5 text-xs font-semibold">
+                      <Icon className="w-3.5 h-3.5 shrink-0" />
+                      <span>{grp.label}</span>
+                    </div>
+                    <p className="text-[11px] opacity-80 leading-snug mt-1 line-clamp-2">
+                      {grp.description}
+                    </p>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          <ul className="py-2">
+            {filtered.length === 0 ? (
+              <li className="px-5 py-8 text-center text-sm text-slate-500">
+                未找到匹配项，试试输入「圆桌」「集群」「版本」或角色名字。
+              </li>
+            ) : (
+              filtered.map((item, idx) => {
+                const Icon = item.icon;
+                const active = idx === activeIndex;
+                return (
+                  <li key={item.id}>
+                    <button
+                      type="button"
+                      onMouseEnter={() => setActiveIndex(idx)}
+                      onClick={() => {
+                        item.action();
+                        onClose();
+                      }}
+                      className={`w-full flex items-center gap-3 px-4 py-2.5 text-left transition-colors ${
+                        active ? 'bg-slate-100 text-slate-900' : 'text-slate-700 hover:bg-slate-50'
                       }`}
                     >
-                      <Icon className="w-4 h-4" />
-                    </span>
-                    <div className="min-w-0 flex-1">
-                      <p className="text-sm font-medium truncate">{item.label}</p>
-                      <p className="text-xs text-slate-500 truncate">{item.hint}</p>
-                    </div>
-                    <span className="hidden sm:inline-block text-[10px] font-medium text-slate-400 px-2 py-0.5 rounded bg-slate-100 shrink-0">
-                      {item.group}
-                    </span>
-                  </button>
-                </li>
-              );
-            })
-          )}
-        </ul>
+                      <span
+                        className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
+                          active ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-600'
+                        }`}
+                      >
+                        <Icon className="w-4 h-4" />
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <p className="text-sm font-medium truncate">{item.label}</p>
+                        <p className="text-xs text-slate-500 truncate">{item.hint}</p>
+                      </div>
+                      <span className="hidden sm:inline-block text-[10px] font-medium text-slate-400 px-2 py-0.5 rounded bg-slate-100 shrink-0">
+                        {item.group}
+                      </span>
+                    </button>
+                  </li>
+                );
+              })
+            )}
+          </ul>
+        </div>
       </div>
     </div>
   );

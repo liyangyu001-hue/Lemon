@@ -7,11 +7,13 @@ import {
   CheckCircle2,
   Circle,
   ClipboardPlus,
-  Cpu,
   FileText,
+  HelpCircle,
   Send,
+  Sparkles,
   Square,
   Users,
+  X,
 } from 'lucide-react';
 import { AgentAvatar } from './AgentAvatar';
 import { MarkdownView } from './MarkdownView';
@@ -25,6 +27,7 @@ import {
   streamMuseChat,
   type AiBrainStatus,
 } from '../lib/apiClient';
+import { getOnboardingSteps, getQuickComposerChips } from '../utils/capabilitiesLogic';
 import { parseChatCommand } from '../utils/chatCommandLogic';
 import { recommendBestAgent, sortEventsChronologically } from '../utils/workspaceLogic';
 import type {
@@ -90,6 +93,24 @@ export function ChatHubView({
   const [messageSenders, setMessageSenders] = useState<
     Record<string, { agentId: string; name: string; role: string }>
   >({});
+  const [showOnboarding, setShowOnboarding] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('lemon_onboarding_v1_dismissed') !== '1';
+    } catch {
+      return true;
+    }
+  });
+  const onboardingSteps = getOnboardingSteps();
+  const quickChips = getQuickComposerChips(agents);
+
+  const dismissOnboarding = () => {
+    setShowOnboarding(false);
+    try {
+      window.localStorage.setItem('lemon_onboarding_v1_dismissed', '1');
+    } catch {
+      // ignore storage errors
+    }
+  };
 
   const [quickNoteTitle, setQuickNoteTitle] = useState('');
   const [quickNoteBody, setQuickNoteBody] = useState('');
@@ -435,14 +456,24 @@ export function ChatHubView({
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={() => onNavigate('collab')}
-            className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
-          >
-            3D 工坊
-            <ArrowRight className="w-3.5 h-3.5" />
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setShowOnboarding((prev) => !prev)}
+              className="hidden sm:inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-200 rounded-lg transition-colors whitespace-nowrap"
+            >
+              <HelpCircle className="w-3.5 h-3.5" />
+              30 秒上手
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('collab')}
+              className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
+            >
+              3D 工坊
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
         </div>
 
         {feedback && (
@@ -456,6 +487,61 @@ export function ChatHubView({
 
         {/* Message Stream */}
         <div className="flex-1 overflow-y-auto px-5 py-5 space-y-5">
+          {/* First-Run 30-Second Guided Discovery Card (Zero-doc onboarding from capabilities.json) */}
+          {showOnboarding && (
+            <div className="rounded-xl border border-amber-200 bg-gradient-to-br from-amber-50/90 via-white to-blue-50/50 p-4 space-y-3">
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-900">
+                    <Sparkles className="w-3.5 h-3.5" />
+                    30 秒上手 Lemon · 点一下立即体验（无需记命令）
+                  </p>
+                  <p className="text-[11px] text-slate-600 mt-0.5">
+                    随时点击左上角像素柠檬图标或按 Ctrl+K 呼出统一能力面板
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  aria-label="收起新手引导"
+                  onClick={dismissOnboarding}
+                  className="p-1 text-slate-400 hover:text-slate-700 rounded-md shrink-0"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                {onboardingSteps.map((step) => (
+                  <button
+                    key={step.id}
+                    type="button"
+                    disabled={loading}
+                    onClick={() => {
+                      dismissOnboarding();
+                      showToast(`已启动「${step.title}」，3 秒内开始响应`);
+                      void handleSend(step.prompt);
+                    }}
+                    className="p-3 rounded-lg bg-white border border-slate-200 hover:border-amber-300 hover:shadow-xs text-left transition-all disabled:opacity-50"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-900">
+                        <span className="w-4 h-4 rounded-full bg-slate-900 text-white text-[10px] inline-flex items-center justify-center shrink-0">
+                          {step.stepLabel}
+                        </span>
+                        {step.title}
+                      </span>
+                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 shrink-0">
+                        {step.badge}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-500 mt-1.5 leading-snug">
+                      {step.description}
+                    </p>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
           {chatMessages.map((msg) => {
             const sender = msg.role === 'assistant' ? messageSenders[msg.content.slice(0, 48)] : undefined;
             const agentObj = sender ? agents.find((a) => a.id === sender.agentId) : undefined;
@@ -574,33 +660,23 @@ export function ChatHubView({
           <div ref={streamEndRef} />
         </div>
 
-        {/* Thumb-Friendly Command Chips + Prompt Starters + Composer */}
+        {/* Unified Single-Source Command Chips + Prompt Starters + Composer */}
         <div className="border-t border-slate-200 p-4 space-y-2.5 bg-white">
           <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
-            <button
-              type="button"
-              onClick={() => appendChip('/圆桌 ')}
-              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-200 rounded-full whitespace-nowrap shrink-0"
-            >
-              <Users className="w-3 h-3" />
-              /圆桌
-            </button>
-            <button
-              type="button"
-              onClick={() => appendChip('/集群 ')}
-              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-blue-800 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-full whitespace-nowrap shrink-0"
-            >
-              <Cpu className="w-3 h-3" />
-              /集群
-            </button>
-            {agents.slice(0, 4).map((ag) => (
+            {quickChips.map((chip) => (
               <button
-                key={ag.id}
+                key={chip.id}
                 type="button"
-                onClick={() => appendChip(`@${ag.name} `)}
-                className="px-2.5 py-1 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-full whitespace-nowrap shrink-0"
+                onClick={() => appendChip(chip.prefix)}
+                className={`px-2.5 py-1 text-xs font-medium rounded-full whitespace-nowrap shrink-0 border transition-colors ${
+                  chip.group === 'council'
+                    ? 'text-amber-800 bg-amber-50 hover:bg-amber-100 border-amber-200'
+                    : chip.group === 'cluster'
+                      ? 'text-blue-800 bg-blue-50 hover:bg-blue-100 border-blue-200'
+                      : 'text-slate-700 bg-slate-100 hover:bg-slate-200 border-transparent'
+                }`}
               >
-                @{ag.name}
+                {chip.label}
               </button>
             ))}
             {QUICK_PROMPTS.map((q) => (

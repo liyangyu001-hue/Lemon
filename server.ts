@@ -39,6 +39,13 @@ import {
   resolveProviderOrder,
   type BrainProviderId,
 } from './src/utils/modelRouterLogic.ts';
+import {
+  applyMachineRollback,
+  applyReleaseRollout,
+  createInitialReleaseLedger,
+  reconcileMachineVersions,
+  type ClusterReleaseLedger,
+} from './src/utils/clusterReleaseLogic.ts';
 import { sanitizeId } from './src/utils/workspaceLogic.ts';
 import type {
   AgentMemoryCategory,
@@ -172,7 +179,7 @@ export interface LemonServerOptions {
 }
 
 export async function startLemonServer(options: LemonServerOptions = {}) {
-  const listenPort = Number(options.port || process.env.PORT || 3000);
+  const listenPort = options.port !== undefined ? Number(options.port) : Number(process.env.PORT || 3000);
   const listenHost = options.host || '0.0.0.0';
   const DATA_ROOT = options.dataDir
     ? path.resolve(options.dataDir)
@@ -1260,6 +1267,7 @@ export async function startLemonServer(options: LemonServerOptions = {}) {
     machines?: LanMachine[];
     jobs?: ClusterJob[];
     autopilotRules?: AutopilotRule[];
+    releaseLedger?: ClusterReleaseLedger;
     updatedAt?: string;
   }
 
@@ -1495,6 +1503,14 @@ export async function startLemonServer(options: LemonServerOptions = {}) {
       ? persistedCluster.autopilotRules
       : createDefaultAutopilotRules();
 
+  let releaseLedger: ClusterReleaseLedger =
+    persistedCluster.releaseLedger && typeof persistedCluster.releaseLedger === 'object'
+      ? {
+          ...createInitialReleaseLedger('1.0.0'),
+          ...persistedCluster.releaseLedger,
+        }
+      : createInitialReleaseLedger('1.0.0');
+
   function saveClusterState(): void {
     try {
       fs.mkdirSync(path.dirname(CLUSTER_STATE_FILE), { recursive: true });
@@ -1506,6 +1522,7 @@ export async function startLemonServer(options: LemonServerOptions = {}) {
             machines: clusterMachines,
             jobs: clusterJobs.slice(0, 60),
             autopilotRules,
+            releaseLedger,
             updatedAt: new Date().toISOString(),
           },
           null,
@@ -1679,10 +1696,21 @@ export async function startLemonServer(options: LemonServerOptions = {}) {
     return executeClusterJob(job);
   }
 
+  // Configurable operational rollback switches (Blueberry P0-6 / Avocado Runbook)
+  const HEARTBEAT_TIMEOUT_MS = Math.max(15_000, Number(process.env.HEARTBEAT_TIMEOUT_MS) || 35_000);
+  const EXCLUDE_DEMO_NODES = process.env.EXCLUDE_DEMO_NODES !== '0';
+
   let autopilotBusy = false;
+  let lastSchedulerTickAt = Date.now();
   const schedulerTimer = setInterval(async () => {
-    const changedOffline = markStaleRealWorkersOffline(clusterMachines, Date.now(), 35_000);
-    if (changedOffline > 0) saveClusterState();
+    const nowMs = Date.now();
+    const tickGapMs = nowMs - lastSchedulerTickAt;
+    lastSchedulerTickAt = nowMs;
+    // Host sleep/resume guard: avoid falsely marking workers offline immediately after wake
+    if (tickGapMs <= HEARTBEAT_TIMEOUT_MS * 1.5) {
+      const changedOffline = markStaleRealWorkersOffline(clusterMachines, nowMs, HEARTBEAT_TIMEOUT_MS);
+      if (changedOffline > 0) saveClusterState();
+    }
     if (autopilotBusy) return;
     autopilotBusy = true;
     try {
@@ -1728,7 +1756,7 @@ export async function startLemonServer(options: LemonServerOptions = {}) {
   });
 
   app.get('/api/cluster/state', (_req, res) => {
-    const changed = markStaleRealWorkersOffline(clusterMachines, Date.now(), 35_000);
+    const changed = markStaleRealWorkersOffline(clusterMachines, Date.now(), HEARTBEAT_TIMEOUT_MS);
     if (changed > 0) saveClusterState();
     res.json({
       machines: clusterMachines,
@@ -2424,7 +2452,12 @@ export async function startLemonServer(options: LemonServerOptions = {}) {
       vramGb: number;
       slotCount: number;
       tags: string[];
+      appVersion: string;
     }>;
+
+    const appVersion = String(body.appVersion || releaseLedger.masterVersion || '1.0.0')
+      .trim()
+      .slice(0, 24);
 
     const hostname = String(body.hostname || 'lan-host').trim().slice(0, 80);
     const name = String(body.name || hostname).trim().slice(0, 64);
@@ -2458,10 +2491,12 @@ export async function startLemonServer(options: LemonServerOptions = {}) {
       existing.ramGb = ramGb;
       existing.lanIp = clientIp.slice(0, 45);
       existing.lastHeartbeat = new Date().toISOString();
+      existing.appVersion = appVersion;
       if (existing.slots.length !== slotCount) {
         existing.mode = modeVal;
         existing.slots = rebalanceMachineSlots(existing, slotCount, modeVal);
       }
+      saveClusterState();
       res.json({ machineId: existing.id, slotIds: existing.slots.map((s) => s.id) });
       return;
     }
@@ -2486,6 +2521,7 @@ export async function startLemonServer(options: LemonServerOptions = {}) {
       tags,
       slots: [],
       lastHeartbeat: new Date().toISOString(),
+      appVersion,
     };
     machine.slots = rebalanceMachineSlots(machine, slotCount, modeVal, [
       'agent_cto',
@@ -2503,10 +2539,11 @@ export async function startLemonServer(options: LemonServerOptions = {}) {
       res.status(401).json({ error: '无效的集群配对令牌。' });
       return;
     }
-    const { machineId, cpuLoad, ramLoad } = req.body as {
+    const { machineId, cpuLoad, ramLoad, appVersion } = req.body as {
       machineId?: string;
       cpuLoad?: number;
       ramLoad?: number;
+      appVersion?: string;
     };
     const machine = clusterMachines.find((m) => m.id === machineId);
     if (!machine) {
@@ -2517,7 +2554,97 @@ export async function startLemonServer(options: LemonServerOptions = {}) {
     machine.cpuLoadPct = Math.max(0, Math.min(100, Math.round(Number(cpuLoad) || 0)));
     machine.ramLoadPct = Math.max(0, Math.min(100, Math.round(Number(ramLoad) || 0)));
     machine.lastHeartbeat = new Date().toISOString();
+    if (appVersion && typeof appVersion === 'string') {
+      machine.appVersion = appVersion.trim().slice(0, 24);
+    }
     res.json({ ok: true });
+  });
+
+  // --- Cluster Release Reconciliation & 3-Min Rollback Loop (Cycle 4-6 / Avocado C1 + Blueberry P0-6) ---
+  app.get('/api/cluster/releases', (_req, res) => {
+    const changed = markStaleRealWorkersOffline(clusterMachines, Date.now(), HEARTBEAT_TIMEOUT_MS);
+    if (changed > 0) saveClusterState();
+    const sourceMachines = EXCLUDE_DEMO_NODES
+      ? clusterMachines
+      : clusterMachines.map((m) => ({ ...m, connectionType: 'real_lan' as const }));
+    const reconciled = reconcileMachineVersions(sourceMachines, releaseLedger);
+    res.json({
+      masterVersion: releaseLedger.masterVersion,
+      desiredVersion: releaseLedger.desiredVersion,
+      previousStableVersion: releaseLedger.previousStableVersion,
+      machines: reconciled.machines,
+      summary: reconciled.summary,
+      excludedCount: reconciled.excludedCount,
+      history: releaseLedger.history,
+    });
+  });
+
+  app.post('/api/cluster/releases/deploy', (req, res) => {
+    const { targetVersion, note } = (req.body || {}) as {
+      targetVersion?: string;
+      note?: string;
+    };
+    const rawVer = targetVersion !== undefined ? String(targetVersion) : releaseLedger.masterVersion;
+    try {
+      releaseLedger = applyReleaseRollout(releaseLedger, rawVer, String(note || '').slice(0, 160));
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : '版本号格式不合法。' });
+      return;
+    }
+    saveClusterState();
+    const reconciled = reconcileMachineVersions(clusterMachines, releaseLedger);
+    res.json({
+      masterVersion: releaseLedger.masterVersion,
+      desiredVersion: releaseLedger.desiredVersion,
+      previousStableVersion: releaseLedger.previousStableVersion,
+      machines: reconciled.machines,
+      summary: reconciled.summary,
+      excludedCount: reconciled.excludedCount,
+      history: releaseLedger.history,
+    });
+  });
+
+  app.post('/api/cluster/releases/rollback', (req, res) => {
+    const { machineId, reason } = (req.body || {}) as {
+      machineId?: string;
+      reason?: string;
+    };
+    const targetMachine = machineId
+      ? clusterMachines.find((m) => m.id === machineId && m.connectionType === 'real_lan')
+      : undefined;
+    if (machineId && !targetMachine) {
+      res.status(404).json({ error: '未找到对应的真实局域网电脑节点（已隔离演示节点）。' });
+      return;
+    }
+    releaseLedger = applyMachineRollback(
+      releaseLedger,
+      targetMachine?.id || null,
+      targetMachine?.name || '全部真实电脑',
+      String(reason || '').slice(0, 160)
+    );
+    if (targetMachine) {
+      targetMachine.appVersion = releaseLedger.previousStableVersion;
+      if (releaseLedger.machineOverrides[targetMachine.id]) {
+        releaseLedger.machineOverrides[targetMachine.id].status = 'rolled_back';
+      }
+    } else {
+      for (const m of clusterMachines) {
+        if (m.connectionType === 'real_lan') {
+          m.appVersion = releaseLedger.previousStableVersion;
+        }
+      }
+    }
+    saveClusterState();
+    const reconciled = reconcileMachineVersions(clusterMachines, releaseLedger);
+    res.json({
+      masterVersion: releaseLedger.masterVersion,
+      desiredVersion: releaseLedger.desiredVersion,
+      previousStableVersion: releaseLedger.previousStableVersion,
+      machines: reconciled.machines,
+      summary: reconciled.summary,
+      excludedCount: reconciled.excludedCount,
+      history: releaseLedger.history,
+    });
   });
 
   app.post('/api/cluster/worker/poll', (req, res) => {
@@ -3013,11 +3140,13 @@ export async function startLemonServer(options: LemonServerOptions = {}) {
     close: () => Promise<void>;
   }>((resolve, reject) => {
     const server = app.listen(listenPort, listenHost, () => {
+      const addr = server.address();
+      const boundPort = addr && typeof addr === 'object' ? addr.port : listenPort;
       const info = getClusterNetworkInfo();
-      console.log(`Lemon server running on http://${listenHost}:${listenPort} (LAN: ${info.primaryUrl})`);
+      console.log(`Lemon server running on http://${listenHost}:${boundPort} (LAN: ${info.primaryUrl})`);
       resolve({
         server,
-        port: listenPort,
+        port: boundPort,
         networkInfo: info,
         getClusterToken: () => runtimeClusterToken,
         close: () =>

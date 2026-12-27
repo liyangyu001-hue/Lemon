@@ -23,6 +23,11 @@ import type {
   ScheduleEvent,
   WorkerSlotStatus,
 } from '../types';
+import type {
+  ClusterReleaseAuditEntry,
+  ClusterReleaseSummary,
+  ReconciledMachineRelease,
+} from '../utils/clusterReleaseLogic';
 
 export interface WorkspaceContextPayload {
   companyName: string;
@@ -315,6 +320,39 @@ export async function quickDispatchCluster(params: {
 
 export async function approveClusterJob(jobId: string): Promise<{ job: ClusterJob }> {
   return postJson(`/api/cluster/jobs/${encodeURIComponent(jobId)}/approve`, {});
+}
+
+export interface ClusterReleaseResponse {
+  masterVersion: string;
+  desiredVersion: string;
+  previousStableVersion: string;
+  machines: ReconciledMachineRelease[];
+  summary: ClusterReleaseSummary;
+  excludedCount?: number;
+  history: ClusterReleaseAuditEntry[];
+}
+
+export async function fetchClusterReleases(): Promise<ClusterReleaseResponse> {
+  const res = await fetch('/api/cluster/releases');
+  const data = (await res.json().catch(() => ({}))) as ClusterReleaseResponse & { error?: string };
+  if (!res.ok) {
+    throw new Error(data.error || `获取集群版本对账失败（HTTP ${res.status}）`);
+  }
+  return data;
+}
+
+export async function deployClusterRelease(params: {
+  targetVersion: string;
+  note?: string;
+}): Promise<ClusterReleaseResponse> {
+  return postJson('/api/cluster/releases/deploy', params);
+}
+
+export async function rollbackClusterRelease(params: {
+  machineId?: string;
+  reason?: string;
+}): Promise<ClusterReleaseResponse> {
+  return postJson('/api/cluster/releases/rollback', params);
 }
 
 export async function rejectClusterJob(jobId: string): Promise<{ job: ClusterJob }> {

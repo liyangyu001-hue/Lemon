@@ -49,14 +49,18 @@ import {
   createClusterJob,
   deleteAutopilotRule,
   deleteClusterMachine,
+  deployClusterRelease,
+  fetchClusterReleases,
   fetchClusterState,
   quickDispatchCluster,
   rejectClusterJob,
   requestAiClusterPlan,
+  rollbackClusterRelease,
   runClusterJob,
   triggerAutopilotRule,
   updateAutopilotRule,
   updateClusterMachine,
+  type ClusterReleaseResponse,
 } from '../lib/apiClient';
 import {
   calculateSlotAllocation,
@@ -135,6 +139,8 @@ export function ClusterView({ agents, onSaveAsNote }: ClusterViewProps) {
     }
   });
   const [clearingDemo, setClearingDemo] = useState(false);
+  const [releaseInfo, setReleaseInfo] = useState<ClusterReleaseResponse | null>(null);
+  const [busyRelease, setBusyRelease] = useState(false);
 
   const realMachines = useMemo(
     () => machines.filter((m) => m.connectionType === 'real_lan'),
@@ -170,6 +176,50 @@ export function ClusterView({ agents, onSaveAsNote }: ClusterViewProps) {
       }
     }
   }, [autoFilterApplied, realMachines.length]);
+
+  const handleDeployRelease = async () => {
+    if (busyRelease) return;
+    setBusyRelease(true);
+    setError(null);
+    try {
+      const target = releaseInfo?.masterVersion || '1.0.0';
+      const updated = await deployClusterRelease({
+        targetVersion: target,
+        note: `主控端发起全量版本对账至 v${target}`,
+      });
+      setReleaseInfo(updated);
+      flashToast(`已完成版本对账：目标 v${updated.desiredVersion}（已同步 ${updated.summary.synced}/${updated.summary.totalReal} 台）`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '版本对账下发失败。');
+    } finally {
+      setBusyRelease(false);
+    }
+  };
+
+  const handleRollbackRelease = async (machineId?: string, machineName?: string) => {
+    if (busyRelease) return;
+    setBusyRelease(true);
+    setError(null);
+    try {
+      const updated = await rollbackClusterRelease({
+        machineId,
+        reason: machineName
+          ? `节点 ${machineName} 触发 3 分钟一键回滚`
+          : '全部真实电脑回滚至上一稳定版',
+      });
+      setReleaseInfo(updated);
+      flashToast(
+        machineName
+          ? `已将 ${machineName} 回滚至 v${updated.previousStableVersion}`
+          : `已全量回滚至稳定版 v${updated.previousStableVersion}`
+      );
+      await refreshState(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '回滚失败。');
+    } finally {
+      setBusyRelease(false);
+    }
+  };
 
   const handleClearSimulatedMachines = async () => {
     if (simulatedMachines.length === 0 || clearingDemo) return;
@@ -252,10 +302,14 @@ export function ClusterView({ agents, onSaveAsNote }: ClusterViewProps) {
   const refreshState = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
     try {
-      const data = await fetchClusterState();
+      const [data, rel] = await Promise.all([
+        fetchClusterState(),
+        fetchClusterReleases().catch(() => null),
+      ]);
       setMachines(data.machines);
       setJobs(data.jobs);
       setAutopilotRules(data.autopilotRules || []);
+      if (rel) setReleaseInfo(rel);
       if (data.networkInfo) setNetworkInfo(data.networkInfo);
       setPairingToken(data.pairingToken);
       setTokenConfiguredViaEnv(data.tokenConfiguredViaEnv);
@@ -1394,6 +1448,110 @@ export function ClusterView({ agents, onSaveAsNote }: ClusterViewProps) {
                   </button>
                 </div>
               </div>
+
+              {/* Cluster Release Reconciliation & 3-Min Rollback Panel (Avocado C1) */}
+              {releaseInfo && (
+                <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      <span className="font-semibold text-slate-900">版本对账与 3 分钟回滚闭环</span>
+                      <span className="px-2 py-0.5 rounded bg-slate-100 font-mono text-[11px] text-slate-700">
+                        主控 v{releaseInfo.masterVersion}
+                      </span>
+                      <span className="px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-700 font-medium">
+                        已同步 {releaseInfo.summary.synced}/{releaseInfo.summary.totalReal}
+                      </span>
+                      {(releaseInfo.excludedCount ?? releaseInfo.summary.excludedCount ?? 0) > 0 && (
+                        <span
+                          title="演示数据：非真实设备，不影响你的真实局域网集群"
+                          className="px-2 py-0.5 rounded bg-slate-100 text-slate-600 font-medium cursor-help"
+                        >
+                          {releaseInfo.excludedCount ?? releaseInfo.summary.excludedCount} 台为演示数据，未计入
+                        </span>
+                      )}
+                      {releaseInfo.summary.outdated > 0 && (
+                        <span className="px-2 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-800 font-medium">
+                          待更新 {releaseInfo.summary.outdated}
+                        </span>
+                      )}
+                      {releaseInfo.summary.offline > 0 && (
+                        <span className="px-2 py-0.5 rounded bg-rose-50 border border-rose-200 text-rose-700 font-medium">
+                          离线 {releaseInfo.summary.offline}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={busyRelease}
+                        onClick={() => void handleDeployRelease()}
+                        className="px-2.5 py-1.5 text-[11px] font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-lg disabled:opacity-50"
+                      >
+                        批量版本对账
+                      </button>
+                      {releaseInfo.summary.totalReal > 0 && (
+                        <button
+                          type="button"
+                          disabled={busyRelease}
+                          onClick={() => void handleRollbackRelease()}
+                          className="px-2.5 py-1.5 text-[11px] font-medium text-amber-900 bg-amber-50 hover:bg-amber-100 border border-amber-200 rounded-lg disabled:opacity-50"
+                        >
+                          回滚至 v{releaseInfo.previousStableVersion}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  {releaseInfo.machines.length > 0 && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                      {releaseInfo.machines.map((rm) => (
+                        <div
+                          key={rm.machineId}
+                          className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-slate-50 border border-slate-100 text-[11px]"
+                        >
+                          <div className="min-w-0">
+                            <p className="font-medium text-slate-900 truncate">{rm.machineName}</p>
+                            <p className="text-slate-500 font-mono">
+                              v{rm.currentVersion} → v{rm.desiredVersion}
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <span
+                              className={`px-1.5 py-0.5 rounded font-medium ${
+                                rm.status === 'synced'
+                                  ? 'bg-emerald-50 text-emerald-700'
+                                  : rm.status === 'offline'
+                                    ? 'bg-rose-50 text-rose-700'
+                                    : 'bg-amber-50 text-amber-800'
+                              }`}
+                            >
+                              {rm.status === 'synced'
+                                ? '已同步'
+                                : rm.status === 'offline'
+                                  ? '离线'
+                                  : rm.status === 'rolling_back'
+                                    ? '回滚中'
+                                    : '待更新'}
+                            </span>
+                            <button
+                              type="button"
+                              disabled={busyRelease}
+                              onClick={() => void handleRollbackRelease(rm.machineId, rm.machineName)}
+                              className="px-1.5 py-0.5 text-[10px] text-slate-600 hover:text-rose-700 bg-white border border-slate-200 rounded disabled:opacity-50"
+                            >
+                              回滚
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {releaseInfo.history.length > 0 && (
+                    <p className="text-[11px] text-slate-500 truncate">
+                      最近审计：{releaseInfo.history[0].action === 'rollback' ? '回滚' : '发布对账'} · {releaseInfo.history[0].note}
+                    </p>
+                  )}
+                </div>
+              )}
 
               {showAddMachine && (
                 <form

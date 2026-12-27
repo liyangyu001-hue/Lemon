@@ -26,7 +26,18 @@ import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { useWorkspaceStore } from './lib/workspaceStore';
 import { fetchAiStatus, fetchClusterState, type AiBrainStatus } from './lib/apiClient';
-import type { WorkspaceTab } from './types';
+import type { LanMachine, WorkspaceTab } from './types';
+
+function formatRelativeHeartbeat(iso: string): string {
+  const ts = Date.parse(iso);
+  if (!Number.isFinite(ts)) return '未知';
+  const diffSec = Math.max(0, Math.round((Date.now() - ts) / 1000));
+  if (diffSec < 15) return '刚刚';
+  if (diffSec < 60) return `${diffSec} 秒前`;
+  const diffMin = Math.round(diffSec / 60);
+  if (diffMin < 60) return `${diffMin} 分钟前`;
+  return `${Math.round(diffMin / 60)} 小时前`;
+}
 
 const NAV_ITEMS: Array<{
   id: WorkspaceTab;
@@ -53,36 +64,51 @@ function WorkspaceApp() {
 
   // Unified live status heartbeat (honest online/offline reporting, never fake online)
   const [brainStatus, setBrainStatus] = useState<AiBrainStatus | null>(null);
-  const [realOnlineCount, setRealOnlineCount] = useState<number>(0);
+  const [realMachines, setRealMachines] = useState<LanMachine[]>([]);
+  const [clusterPopoverOpen, setClusterPopoverOpen] = useState(false);
   const [pendingApprovalCount, setPendingApprovalCount] = useState<number>(0);
   const [statusSyncOk, setStatusSyncOk] = useState<boolean>(true);
+  const [hubDiscovered, setHubDiscovered] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('lemon_hub_opened_v1') === '1';
+    } catch {
+      return false;
+    }
+  });
+
+  const openCapabilityHub = () => {
+    setPaletteOpen(true);
+    if (!hubDiscovered) {
+      setHubDiscovered(true);
+      try {
+        window.localStorage.setItem('lemon_hub_opened_v1', '1');
+      } catch {
+        // ignore storage errors
+      }
+    }
+  };
+
+  const realOnlineCount = realMachines.filter((m) => m.status !== 'offline').length;
+  const realOfflineCount = realMachines.filter((m) => m.status === 'offline').length;
+
+  const pollClusterHeartbeat = async () => {
+    try {
+      const [ai, cluster] = await Promise.all([fetchAiStatus(), fetchClusterState()]);
+      setBrainStatus(ai);
+      setRealMachines(cluster.machines.filter((m) => m.connectionType === 'real_lan'));
+      setPendingApprovalCount(
+        cluster.jobs.filter((j) => j.status === 'pending_approval').length
+      );
+      setStatusSyncOk(true);
+    } catch {
+      setStatusSyncOk(false);
+    }
+  };
 
   useEffect(() => {
-    let alive = true;
-    const pollStatus = async () => {
-      try {
-        const [ai, cluster] = await Promise.all([fetchAiStatus(), fetchClusterState()]);
-        if (!alive) return;
-        setBrainStatus(ai);
-        setRealOnlineCount(
-          cluster.machines.filter(
-            (m) => m.connectionType === 'real_lan' && m.status === 'online'
-          ).length
-        );
-        setPendingApprovalCount(
-          cluster.jobs.filter((j) => j.status === 'pending_approval').length
-        );
-        setStatusSyncOk(true);
-      } catch {
-        if (alive) setStatusSyncOk(false);
-      }
-    };
-    void pollStatus();
-    const timer = window.setInterval(() => void pollStatus(), 15000);
-    return () => {
-      alive = false;
-      window.clearInterval(timer);
-    };
+    void pollClusterHeartbeat();
+    const timer = window.setInterval(() => void pollClusterHeartbeat(), 15000);
+    return () => window.clearInterval(timer);
   }, []);
 
   useEffect(() => {
@@ -124,13 +150,11 @@ function WorkspaceApp() {
       {/* Desktop Sidebar Navigation (256px) */}
       <aside className="hidden lg:flex lg:w-64 lg:shrink-0 lg:flex-col bg-white border-r border-slate-200 sticky top-0 h-screen">
         <div className="px-5 h-16 flex items-center border-b border-slate-200">
-          <a
-            href="#top"
-            onClick={(e) => {
-              e.preventDefault();
-              setActiveTab('chat');
-            }}
-            className="inline-flex items-center gap-2.5 text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
+          <button
+            type="button"
+            title="点击打开 Lemon 能力面板 (Ctrl+K)"
+            onClick={openCapabilityHub}
+            className="relative inline-flex items-center gap-2.5 text-lg font-bold tracking-tight text-slate-900 hover:opacity-85 transition-opacity whitespace-nowrap shrink-0"
           >
             <img
               src="/pwa-192x192.png"
@@ -138,8 +162,17 @@ function WorkspaceApp() {
               className="w-8 h-8 rounded-lg border border-amber-200 bg-amber-50 p-0.5 shrink-0"
               style={{ imageRendering: 'pixelated' }}
             />
+            {!hubDiscovered && (
+              <span
+                aria-hidden="true"
+                className="w-2 h-2 rounded-full bg-amber-500 ring-2 ring-white absolute -top-0.5 left-6 animate-pulse"
+              />
+            )}
             <span>Lemon</span>
-          </a>
+            <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200">
+              能力面板
+            </span>
+          </button>
         </div>
 
         <nav aria-label="主导航" className="flex-1 px-3 py-4 space-y-1 overflow-y-auto">
@@ -257,15 +290,94 @@ function WorkspaceApp() {
                   : '待配置密钥'}
             </button>
 
-            {/* Real Cluster Nodes Pill */}
-            <button
-              type="button"
-              onClick={() => setActiveTab('cluster')}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-full whitespace-nowrap transition-colors"
-            >
-              <Cpu className="w-3.5 h-3.5 text-blue-600" />
-              {realOnlineCount > 0 ? `${realOnlineCount} 台真机待命` : '暂无真机'}
-            </button>
+            {/* 3-State Honest Cluster Heartbeat Pill + Detail Popover (Avocado T4) */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setClusterPopoverOpen((prev) => !prev)}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-full border whitespace-nowrap transition-colors ${
+                  realOfflineCount > 0
+                    ? 'text-rose-800 bg-rose-50 border-rose-200 hover:bg-rose-100'
+                    : 'text-slate-700 bg-slate-100 border-transparent hover:bg-slate-200'
+                }`}
+              >
+                <Cpu className={`w-3.5 h-3.5 ${realOfflineCount > 0 ? 'text-rose-600' : 'text-blue-600'}`} />
+                <span className="text-emerald-700">在线 {realOnlineCount}</span>
+                {realOfflineCount > 0 && (
+                  <span className="text-rose-700 font-semibold">· 离线 {realOfflineCount}</span>
+                )}
+              </button>
+
+              {clusterPopoverOpen && (
+                <div
+                  role="region"
+                  aria-label="真实算力节点心跳明细"
+                  className="absolute right-0 mt-2 w-72 bg-white border border-slate-200 rounded-xl shadow-xl p-3 space-y-2.5 z-40"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-slate-900">
+                      真实局域网节点（{realMachines.length} 台）
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => void pollClusterHeartbeat()}
+                        className="text-[11px] font-medium text-slate-600 hover:text-slate-900"
+                      >
+                        重新探测
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setClusterPopoverOpen(false);
+                          setActiveTab('cluster');
+                        }}
+                        className="text-[11px] font-medium text-[#2563EB] hover:underline"
+                      >
+                        进入集群
+                      </button>
+                    </div>
+                  </div>
+                  {realMachines.length === 0 ? (
+                    <p className="text-[11px] text-slate-500 py-1">
+                      当前暂无真实设备在线，可前往集群页 30 秒接入。
+                    </p>
+                  ) : (
+                    <ul className="space-y-1.5 max-h-52 overflow-y-auto">
+                      {realMachines.map((m) => (
+                        <li
+                          key={m.id}
+                          className="p-2 rounded-lg bg-slate-50 border border-slate-100 flex items-start justify-between gap-2"
+                        >
+                          <div className="min-w-0">
+                            <p className="text-xs font-medium text-slate-900 truncate flex items-center gap-1.5">
+                              <span
+                                className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                                  m.status === 'offline' ? 'bg-rose-500' : 'bg-emerald-500'
+                                }`}
+                              />
+                              {m.name}
+                            </p>
+                            <p className="text-[10px] text-slate-500 truncate mt-0.5">
+                              {m.gpuName || 'CPU'} · v{m.appVersion || '1.0.0'}
+                            </p>
+                          </div>
+                          <span
+                            className={`text-[10px] whitespace-nowrap shrink-0 text-right ${
+                              m.status === 'offline' ? 'text-rose-600 font-medium' : 'text-slate-400'
+                            }`}
+                          >
+                            {m.status === 'offline'
+                              ? `可能已休眠 · ${formatRelativeHeartbeat(m.lastHeartbeat)}`
+                              : formatRelativeHeartbeat(m.lastHeartbeat)}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
+            </div>
 
             {/* Pending Approvals Alert Badge */}
             {pendingApprovalCount > 0 && (
@@ -275,14 +387,14 @@ function WorkspaceApp() {
                 className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-amber-900 bg-amber-100 hover:bg-amber-200 border border-amber-300 rounded-full whitespace-nowrap transition-colors"
               >
                 <ShieldAlert className="w-3.5 h-3.5" />
-                {pendingApprovalCount} 待审批
+                {pendingApprovalCount} 待确认
               </button>
             )}
 
             {/* Global Ctrl+K Command Palette Trigger */}
             <button
               type="button"
-              onClick={() => setPaletteOpen(true)}
+              onClick={openCapabilityHub}
               className="inline-flex items-center gap-2 px-3 py-1.5 text-xs font-medium text-slate-600 bg-[#F8FAFC] hover:bg-slate-100 border border-slate-200 rounded-lg transition-colors whitespace-nowrap"
             >
               <Search className="w-3.5 h-3.5 text-slate-400" />
@@ -305,7 +417,12 @@ function WorkspaceApp() {
 
         {/* Mobile Compact Top Bar (52px height, keeps sticky total <= 15% of 844px) */}
         <header className="lg:hidden sticky top-0 z-30 h-[52px] px-4 bg-white/95 backdrop-blur-md border-b border-slate-200 flex items-center justify-between gap-2">
-          <span className="inline-flex items-center gap-2 text-base font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0">
+          <button
+            type="button"
+            aria-label="打开 Lemon 能力面板"
+            onClick={openCapabilityHub}
+            className="relative inline-flex items-center gap-2 text-base font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
+          >
             <img
               src="/pwa-192x192.png"
               alt="Lemon"
@@ -313,7 +430,7 @@ function WorkspaceApp() {
               style={{ imageRendering: 'pixelated' }}
             />
             <span>Lemon</span>
-          </span>
+          </button>
           <h1 className="text-sm font-semibold text-slate-700 truncate">{currentNav.label}</h1>
           <div className="flex items-center gap-1.5 shrink-0">
             <button
@@ -462,6 +579,10 @@ function WorkspaceApp() {
         onClose={() => setPaletteOpen(false)}
         agents={store.agents}
         notes={store.notes}
+        brainStatus={brainStatus}
+        realMachines={realMachines}
+        pendingApprovalCount={pendingApprovalCount}
+        statusSyncOk={statusSyncOk}
         onNavigate={setActiveTab}
         onOpenSettings={() => setSettingsOpen(true)}
         onStartChatDraft={handleStartChatDraft}

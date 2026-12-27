@@ -33,6 +33,7 @@
     "lint": "tsc --noEmit",
     "test": "node --test src/utils/*.test.ts",
     "build:electron": "vite build && node scripts/build-electron.mjs",
+    "smoke:electron": "node scripts/smoke-electron.mjs",
     "desktop:dev": "npm run build:electron && electron .",
     "dist:win": "npm run build:electron && electron-builder --win dir portable",
     "dist:win:installer": "npm run build:electron && electron-builder --win nsis portable"

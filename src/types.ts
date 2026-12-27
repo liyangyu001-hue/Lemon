@@ -50,6 +50,7 @@ export interface LanMachine {
   tags: string[];
   slots: WorkerSlot[];
   lastHeartbeat: string;
+  appVersion?: string;
 }
 
 export interface ClusterSubTask {

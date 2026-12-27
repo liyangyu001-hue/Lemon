@@ -1,0 +1,133 @@
+{
+  "version": "1.0.0",
+  "groups": [
+    {
+      "id": "roles",
+      "label": "@角色直达",
+      "shortLabel": "角色",
+      "description": "点名某位智能体并自动注入其专属长期记忆与技能",
+      "accent": "slate"
+    },
+    {
+      "id": "council",
+      "label": "/圆桌审辩",
+      "shortLabel": "圆桌",
+      "description": "一键召开 4 人多视角圆桌辩论并生成结构化行动清单",
+      "accent": "amber"
+    },
+    {
+      "id": "cluster",
+      "label": "/集群算力",
+      "shortLabel": "集群",
+      "description": "从对话调度局域网多台真实电脑，默认开启高风险审批门禁",
+      "accent": "blue"
+    },
+    {
+      "id": "memory",
+      "label": "专属记忆",
+      "shortLabel": "记忆",
+      "description": "用户显式确认后写入角色独立工作空间，拒绝日志污染",
+      "accent": "emerald"
+    }
+  ],
+  "capabilities": [
+    {
+      "id": "cap_direct_agent",
+      "group": "roles",
+      "title": "私聊指定角色专家",
+      "description": "通过 @Blueberry / @Peach / @Avocado 或中文别名直达，自动加载对应记忆与技能",
+      "commandPrefix": "@",
+      "commandKind": "direct_agent",
+      "examplePrompt": "@Blueberry 检查当前流式断连与重连策略",
+      "badge": "记忆注入",
+      "targetTab": "chat",
+      "requiresApproval": false
+    },
+    {
+      "id": "cap_council_debate",
+      "group": "council",
+      "title": "4 人多视角圆桌审辩",
+      "description": "CEO / CPO / CTO / Ops 依次审辩并收敛为可保存为笔记的行动清单",
+      "commandPrefix": "/圆桌 ",
+      "commandKind": "council",
+      "examplePrompt": "/圆桌 评估本周最该优先落地的 3 项体验改进",
+      "badge": "4 角色协作",
+      "targetTab": "chat",
+      "requiresApproval": false
+    },
+    {
+      "id": "cap_cluster_dispatch",
+      "group": "cluster",
+      "title": "局域网多机安全派发",
+      "description": "自动分配 KA主力机-RTX3090 等真实算力节点，强制走人工审批门禁",
+      "commandPrefix": "/集群 ",
+      "commandKind": "cluster_dispatch",
+      "examplePrompt": "/集群 巡检局域网真实电脑的显存、温度与负载",
+      "badge": "需审批",
+      "targetTab": "cluster",
+      "requiresApproval": true
+    },
+    {
+      "id": "cap_memory_save",
+      "group": "memory",
+      "title": "一键沉淀专属长期记忆",
+      "description": "每条回复下方点击「记住到专属记忆」，经用户显式确认后写入独立空间",
+      "commandPrefix": "",
+      "commandKind": "chat",
+      "examplePrompt": "总结今天的重要产品决策并方便我存入记忆",
+      "badge": "显式确认",
+      "targetTab": "company",
+      "requiresApproval": false
+    },
+    {
+      "id": "cap_visual_studio",
+      "group": "council",
+      "title": "3D 可视化协作工坊",
+      "description": "Three.js 实时舞台、单发言者光环气泡、静默模式与像素 Lemon 墙面徽标",
+      "commandPrefix": "",
+      "commandKind": "chat",
+      "examplePrompt": "",
+      "badge": "Three.js",
+      "targetTab": "collab",
+      "requiresApproval": false
+    },
+    {
+      "id": "cap_cluster_releases",
+      "group": "cluster",
+      "title": "集群版本对账与 3 分钟回滚",
+      "description": "查看 7-8 台真机版本一致率，支持批量热部署对账与单机一键回滚稳定版",
+      "commandPrefix": "",
+      "commandKind": "cluster_dispatch",
+      "examplePrompt": "",
+      "badge": "可回滚",
+      "targetTab": "cluster",
+      "requiresApproval": true
+    }
+  ],
+  "onboardingSteps": [
+    {
+      "id": "ob_role",
+      "stepLabel": "1",
+      "title": "私聊 @Blueberry",
+      "description": "体验自动注入专属记忆与技能流式回复",
+      "prompt": "@Blueberry 用 3 句话介绍你的职责，并给出一项当前最值得关注的技术风险。",
+      "badge": "零门槛"
+    },
+    {
+      "id": "ob_council",
+      "stepLabel": "2",
+      "title": "召开 4 人圆桌",
+      "description": "让 CEO / CPO / CTO / Ops 协同审辩",
+      "prompt": "/圆桌 用最简短的 4 条结论，帮我规划今天的工作优先级。",
+      "badge": "多角色"
+    },
+    {
+      "id": "ob_cluster",
+      "stepLabel": "3",
+      "title": "多机安全巡检",
+      "description": "派发真机巡检任务（自动走审批门禁）",
+      "prompt": "/集群 检查所有局域网真实电脑的在线状态与负载",
+      "badge": "安全门禁"
+    }
+  ]
+}

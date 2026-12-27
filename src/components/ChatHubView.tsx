@@ -1,19 +1,31 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   ArrowRight,
   BookmarkPlus,
+  Brain,
   Calendar,
   CheckCircle2,
   Circle,
   ClipboardPlus,
+  Cpu,
   FileText,
   Send,
+  Square,
   Users,
 } from 'lucide-react';
 import { AgentAvatar } from './AgentAvatar';
 import { MarkdownView } from './MarkdownView';
-import { AGENT_AVATARS, getTodayIso } from '../lib/seedData';
-import { buildWorkspaceContextPayload, sendMuseChat } from '../lib/apiClient';
+import { getTodayIso } from '../lib/seedData';
+import {
+  buildWorkspaceContextPayload,
+  createAgentMemory,
+  fetchAiStatus,
+  quickDispatchCluster,
+  runCoworkTurn,
+  streamMuseChat,
+  type AiBrainStatus,
+} from '../lib/apiClient';
+import { parseChatCommand } from '../utils/chatCommandLogic';
 import { recommendBestAgent, sortEventsChronologically } from '../utils/workspaceLogic';
 import type {
   AgentConfig,
@@ -37,12 +49,14 @@ interface ChatHubViewProps {
   onCreateTask: (draft: Omit<CompanyTask, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>) => Promise<CompanyTask>;
   onToggleEvent: (id: string, completed: boolean) => Promise<void>;
   onNavigate: (tab: WorkspaceTab) => void;
+  pendingDraft?: string | null;
+  onConsumeDraft?: () => void;
 }
 
 const QUICK_PROMPTS = [
   '帮我梳理今天的日程安排与高优重点',
-  '给我拟一份 AI 公司本周迭代计划与分工',
-  '总结我最近的笔记，提炼下一步行动清单',
+  '/圆桌 评估本周产品迭代与优先级',
+  '/集群 检查局域网电脑状态与负载',
 ];
 
 export function ChatHubView({
@@ -57,23 +71,70 @@ export function ChatHubView({
   onCreateTask,
   onToggleEvent,
   onNavigate,
+  pendingDraft,
+  onConsumeDraft,
 }: ChatHubViewProps) {
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
+  const [streamingText, setStreamingText] = useState('');
+  const [streamingMeta, setStreamingMeta] = useState<{
+    agentName: string;
+    agentRole: string;
+    avatarUrl?: string;
+    provider?: string;
+  } | null>(null);
+  const [brainStatus, setBrainStatus] = useState<AiBrainStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [savedMemoryKeys, setSavedMemoryKeys] = useState<Record<string, boolean>>({});
+  const [messageSenders, setMessageSenders] = useState<
+    Record<string, { agentId: string; name: string; role: string }>
+  >({});
 
   const [quickNoteTitle, setQuickNoteTitle] = useState('');
   const [quickNoteBody, setQuickNoteBody] = useState('');
   const [quickNoteError, setQuickNoteError] = useState<string | null>(null);
 
+  const abortRef = useRef<AbortController | null>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const streamEndRef = useRef<HTMLDivElement>(null);
+
   const today = getTodayIso();
   const todayEvents = sortEventsChronologically(events.filter((e) => e.date === today));
   const pendingTasks = tasks.filter((t) => t.status !== 'completed' && t.status !== 'archived');
 
+  useEffect(() => {
+    let active = true;
+    fetchAiStatus()
+      .then((s) => {
+        if (active) setBrainStatus(s);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (pendingDraft) {
+      setInput(pendingDraft);
+      onConsumeDraft?.();
+      window.setTimeout(() => inputRef.current?.focus(), 30);
+    }
+  }, [onConsumeDraft, pendingDraft]);
+
+  useEffect(() => {
+    streamEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+  }, [chatMessages.length, streamingText]);
+
   const showToast = (msg: string) => {
     setFeedback(msg);
     window.setTimeout(() => setFeedback(null), 3200);
+  };
+
+  const handleStopStream = () => {
+    abortRef.current?.abort();
+    abortRef.current = null;
   };
 
   const handleSend = async (overrideText?: string) => {
@@ -82,10 +143,99 @@ export function ChatHubView({
     setError(null);
     if (!overrideText) setInput('');
 
+    const parsed = parseChatCommand(text, agents);
     onAppendMessage({ role: 'user', content: text });
     setLoading(true);
+    setStreamingText('');
 
     try {
+      // 1. /圆桌 or @全体 — Run live 4-agent debate directly in chat
+      if (parsed.kind === 'council') {
+        const councilAgents = agents.slice(0, 4);
+        setStreamingMeta({
+          agentName: 'Lemon 4 人圆桌',
+          agentRole: `正在围绕「${parsed.topic}」多视角审辩...`,
+        });
+        const res = await runCoworkTurn({
+          topic: parsed.topic,
+          mode: 'debate',
+          prompt: parsed.prompt,
+          agents: councilAgents.map((a) => ({
+            id: a.id,
+            name: a.name,
+            role: a.role,
+            department: a.department,
+            systemPrompt: a.systemPrompt,
+          })),
+          previousMessages: [],
+        });
+        const formatted = [
+          `> **4 人圆桌会议** · 驱动引擎：${res.usedProvider || 'AI 大脑'}`,
+          '',
+          ...res.turns.map(
+            (t) => `### ${t.senderName}（${t.senderRole}）\n${t.content}`
+          ),
+          '',
+          '---',
+          res.summary,
+        ].join('\n\n');
+        onAppendMessage({ role: 'assistant', content: formatted });
+        showToast('圆桌会议已收敛，可一键「存为笔记」或「记住」');
+        return;
+      }
+
+      // 2. /集群 or /派发 — Dispatch safely with approval gate
+      if (parsed.kind === 'cluster_dispatch') {
+        setStreamingMeta({
+          agentName: '集群调度中枢',
+          agentRole: '正在分配局域网电脑与安全审批门禁...',
+        });
+        const res = await quickDispatchCluster({
+          goal: parsed.goal,
+          mode: 'cooperative_dag',
+          actionType: 'ai_task',
+          approvalPolicy: 'require_approval',
+        });
+        const job = res.job;
+        const statusText =
+          job.status === 'pending_approval'
+            ? '待审批（已触发安全审批门禁，请前往「局域网集群」确认放行）'
+            : job.status === 'running'
+              ? '已派发至局域网电脑并行执行中'
+              : job.status;
+        const taskLines = job.subtasks
+          .slice(0, 6)
+          .map((st, i) => `- 子任务 ${i + 1}：**${st.title}**（状态：${st.status}）`)
+          .join('\n');
+        const reply = [
+          `### 集群指令已受理：${job.title}`,
+          `- 当前状态：**${statusText}**`,
+          `- 子任务数：${job.subtasks.length} 个（审批策略：高风险人工确认）`,
+          taskLines,
+          job.finalSummary ? `\n---\n${job.finalSummary}` : '',
+        ]
+          .filter(Boolean)
+          .join('\n');
+        onAppendMessage({ role: 'assistant', content: reply });
+        showToast('已生成集群任务卡，可前往「集群」页查看实时进度');
+        return;
+      }
+
+      // 3. Direct @agent OR default Lemon personal assistant — Real-time SSE streaming
+      const targetAgent = parsed.kind === 'direct_agent' ? parsed.agent : undefined;
+      const promptToSend = parsed.kind === 'direct_agent' ? parsed.cleanPrompt : parsed.prompt;
+
+      setStreamingMeta({
+        agentName: targetAgent ? `${targetAgent.name}` : 'Lemon',
+        agentRole: targetAgent
+          ? `${targetAgent.role} · 已注入专属记忆与技能`
+          : '个人参谋中枢',
+        avatarUrl: targetAgent?.avatar,
+      });
+
+      const controller = new AbortController();
+      abortRef.current = controller;
+
       const context = buildWorkspaceContextPayload({
         companyName: profile.companyName,
         companyMission: profile.companyMission,
@@ -94,15 +244,59 @@ export function ChatHubView({
         agents,
         tasks,
       });
-      const res = await sendMuseChat({
-        message: text,
-        history: chatMessages.map((m) => ({ role: m.role, content: m.content })),
-        context,
-      });
-      onAppendMessage({ role: 'assistant', content: res.reply });
+
+      const streamResult = await streamMuseChat(
+        {
+          message: promptToSend,
+          history: chatMessages.map((m) => ({ role: m.role, content: m.content })),
+          context,
+          targetAgentId: targetAgent?.id,
+          targetAgent: targetAgent
+            ? {
+                name: targetAgent.name,
+                role: targetAgent.role,
+                department: targetAgent.department,
+                systemPrompt: targetAgent.systemPrompt,
+              }
+            : undefined,
+        },
+        (evt) => {
+          if (evt.type === 'meta' && evt.provider) {
+            setStreamingMeta((prev) =>
+              prev ? { ...prev, provider: evt.provider } : prev
+            );
+          } else if (evt.type === 'delta' && evt.text) {
+            setStreamingText((prev) => prev + evt.text);
+          }
+        },
+        controller.signal
+      );
+
+      if (streamResult.fullText.trim()) {
+        onAppendMessage({ role: 'assistant', content: streamResult.fullText });
+        if (targetAgent) {
+          setMessageSenders((prev) => ({
+            ...prev,
+            [streamResult.fullText.slice(0, 48)]: {
+              agentId: targetAgent.id,
+              name: targetAgent.name,
+              role: targetAgent.role,
+            },
+          }));
+        }
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : '对话请求失败，请稍后再试。');
+      if (err instanceof Error && err.name === 'AbortError') {
+        if (streamingText.trim()) {
+          onAppendMessage({ role: 'assistant', content: `${streamingText}\n\n*（已手动停止生成）*` });
+        }
+      } else {
+        setError(err instanceof Error ? err.message : '对话请求失败，请稍后再试。');
+      }
     } finally {
+      abortRef.current = null;
+      setStreamingText('');
+      setStreamingMeta(null);
       setLoading(false);
     }
   };
@@ -115,7 +309,7 @@ export function ChatHubView({
   const handleSaveReplyToNote = async (content: string) => {
     const firstLine = content
       .split('\n')
-      .map((l) => l.replace(/^[#*\-\s]+/, '').trim())
+      .map((l) => l.replace(/^[#*\->\s]+/, '').trim())
       .find(Boolean);
     const title = (firstLine || 'Lemon 对话纪要').slice(0, 48);
     await onSaveAsNote({
@@ -129,10 +323,34 @@ export function ChatHubView({
     showToast(`已归档至笔记库：《${title}》`);
   };
 
+  const handleRememberToAgent = async (msgId: string, content: string) => {
+    const senderMeta = messageSenders[content.slice(0, 48)];
+    const targetId = senderMeta?.agentId || agents[0]?.id || 'agent_chief';
+    const targetName = senderMeta?.name || agents[0]?.name || 'Lemon';
+    const clean = content
+      .replace(/[#*>`]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 260);
+    if (!clean) return;
+    try {
+      await createAgentMemory(targetId, {
+        title: clean.slice(0, 26),
+        content: clean,
+        category: 'decision',
+        pinned: true,
+      });
+      setSavedMemoryKeys((prev) => ({ ...prev, [msgId]: true }));
+      showToast(`记住了！已写入 ${targetName} 的专属长期记忆`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '写入记忆失败，请稍后重试。');
+    }
+  };
+
   const handleTurnReplyToTask = async (content: string) => {
     const firstLine = content
       .split('\n')
-      .map((l) => l.replace(/^[#*\-\s]+/, '').trim())
+      .map((l) => l.replace(/^[#*\->\s]+/, '').trim())
       .find(Boolean);
     const title = (firstLine || '来自 Lemon 对话的跟进任务').slice(0, 60);
     const recommended = recommendBestAgent(agents, title, content);
@@ -167,17 +385,53 @@ export function ChatHubView({
     showToast('已保存至知识笔记库');
   };
 
+  const appendChip = (prefix: string) => {
+    setInput((prev) => {
+      const trimmed = prev.trimStart();
+      if (trimmed.startsWith(prefix.trim())) return prev;
+      return `${prefix}${trimmed}`;
+    });
+    window.setTimeout(() => inputRef.current?.focus(), 20);
+  };
+
   return (
     <div className="flex flex-col xl:flex-row gap-6 h-full min-h-0">
       {/* Main Conversational Canvas */}
       <section className="flex-1 min-w-0 flex flex-col bg-white border border-slate-200 rounded-xl overflow-hidden">
         <div className="flex items-center justify-between gap-4 px-5 py-4 border-b border-slate-200">
           <div className="flex items-center gap-3 min-w-0">
-            <AgentAvatar src={AGENT_AVATARS.chief} name="Lemon" size="md" />
+            <img
+              src="/pwa-192x192.png"
+              alt="Lemon"
+              className="w-10 h-10 rounded-xl border border-amber-200 bg-amber-50/70 p-1 shrink-0"
+              style={{ imageRendering: 'pixelated' }}
+            />
             <div className="min-w-0">
-              <h2 className="text-base font-semibold text-slate-900 truncate">Lemon · 个人参谋中枢</h2>
-              <p className="text-xs text-slate-500 truncate">
-                已关联 {notes.length} 篇笔记 · 今日 {todayEvents.length} 项日程 · {agents.length} 位公司智能体
+              <div className="flex items-center gap-2 flex-wrap">
+                <h2 className="text-base font-semibold text-slate-900 truncate">
+                  Lemon · 对话即操作系统
+                </h2>
+                {brainStatus && (
+                  <span
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium rounded-full ${
+                      brainStatus.ready
+                        ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                        : 'bg-amber-50 text-amber-700 border border-amber-200'
+                    }`}
+                  >
+                    <span
+                      className={`w-1.5 h-1.5 rounded-full ${
+                        brainStatus.ready ? 'bg-emerald-500' : 'bg-amber-500'
+                      }`}
+                    />
+                    {brainStatus.ready
+                      ? `${brainStatus.activeProviderName} · ${brainStatus.activeModel}`
+                      : '未配置密钥'}
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-slate-500 truncate mt-0.5">
+                支持 @角色直达专属记忆 · /圆桌 4 人审辩 · /集群 派发真机（{notes.length} 笔记 · {todayEvents.length} 今日日程）
               </p>
             </div>
           </div>
@@ -186,7 +440,7 @@ export function ChatHubView({
             onClick={() => onNavigate('collab')}
             className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
           >
-            进入结伴工作台
+            3D 工坊
             <ArrowRight className="w-3.5 h-3.5" />
           </button>
         </div>
@@ -202,55 +456,109 @@ export function ChatHubView({
 
         {/* Message Stream */}
         <div className="flex-1 overflow-y-auto px-5 py-5 space-y-5">
-          {chatMessages.map((msg) => (
-            <div
-              key={msg.id}
-              className={`flex gap-3 ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
-            >
-              {msg.role === 'assistant' && (
-                <AgentAvatar src={AGENT_AVATARS.chief} name="Lemon" size="sm" />
-              )}
+          {chatMessages.map((msg) => {
+            const sender = msg.role === 'assistant' ? messageSenders[msg.content.slice(0, 48)] : undefined;
+            const agentObj = sender ? agents.find((a) => a.id === sender.agentId) : undefined;
+            const remembered = Boolean(savedMemoryKeys[msg.id]);
+
+            return (
               <div
-                className={`max-w-2xl rounded-xl px-4 py-3 ${
-                  msg.role === 'user'
-                    ? 'bg-slate-900 text-white text-sm leading-relaxed'
-                    : 'bg-[#F8FAFC] border border-slate-200 text-slate-800'
-                }`}
+                key={msg.id}
+                className={`flex gap-3 ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
               >
-                {msg.role === 'user' ? (
-                  <p className="whitespace-pre-wrap">{msg.content}</p>
-                ) : (
-                  <>
-                    <MarkdownView content={msg.content} />
-                    <div className="flex flex-wrap items-center gap-2 mt-3 pt-2.5 border-t border-slate-200/80">
-                      <button
-                        type="button"
-                        onClick={() => void handleSaveReplyToNote(msg.content)}
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:text-slate-900 hover:bg-slate-200/70 rounded-md transition-colors whitespace-nowrap"
-                      >
-                        <BookmarkPlus className="w-3.5 h-3.5" />
-                        存为笔记
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void handleTurnReplyToTask(msg.content)}
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:text-slate-900 hover:bg-slate-200/70 rounded-md transition-colors whitespace-nowrap"
-                      >
-                        <ClipboardPlus className="w-3.5 h-3.5" />
-                        派发公司任务
-                      </button>
-                    </div>
-                  </>
-                )}
+                {msg.role === 'assistant' &&
+                  (agentObj ? (
+                    <AgentAvatar src={agentObj.avatar} name={agentObj.name} size="sm" />
+                  ) : (
+                    <img
+                      src="/pwa-192x192.png"
+                      alt="Lemon"
+                      className="w-8 h-8 rounded-lg border border-amber-200 bg-amber-50 p-0.5 shrink-0"
+                      style={{ imageRendering: 'pixelated' }}
+                    />
+                  ))}
+                <div
+                  className={`max-w-2xl rounded-xl px-4 py-3 ${
+                    msg.role === 'user'
+                      ? 'bg-slate-900 text-white text-sm leading-relaxed'
+                      : 'bg-[#F8FAFC] border border-slate-200 text-slate-800'
+                  }`}
+                >
+                  {msg.role === 'user' ? (
+                    <p className="whitespace-pre-wrap">{msg.content}</p>
+                  ) : (
+                    <>
+                      {sender && (
+                        <div className="flex items-center gap-1.5 mb-2 text-[11px] font-medium text-blue-700">
+                          <span>{sender.name}</span>
+                          <span className="text-slate-400">·</span>
+                          <span className="text-slate-500">{sender.role}</span>
+                        </div>
+                      )}
+                      <MarkdownView content={msg.content} />
+                      <div className="flex flex-wrap items-center gap-1.5 mt-3 pt-2.5 border-t border-slate-200/80">
+                        <button
+                          type="button"
+                          onClick={() => void handleSaveReplyToNote(msg.content)}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:text-slate-900 hover:bg-slate-200/70 rounded-md transition-colors whitespace-nowrap"
+                        >
+                          <BookmarkPlus className="w-3.5 h-3.5" />
+                          存为笔记
+                        </button>
+                        <button
+                          type="button"
+                          disabled={remembered}
+                          onClick={() => void handleRememberToAgent(msg.id, msg.content)}
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                            remembered
+                              ? 'text-emerald-700 bg-emerald-50'
+                              : 'text-amber-800 hover:bg-amber-100/80'
+                          }`}
+                        >
+                          <Brain className="w-3.5 h-3.5" />
+                          {remembered ? '已记住' : '记住到专属记忆'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleTurnReplyToTask(msg.content)}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:text-slate-900 hover:bg-slate-200/70 rounded-md transition-colors whitespace-nowrap"
+                        >
+                          <ClipboardPlus className="w-3.5 h-3.5" />
+                          派发任务
+                        </button>
+                      </div>
+                    </>
+                  )}
+                </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
 
           {loading && (
             <div className="flex items-start gap-3">
-              <AgentAvatar src={AGENT_AVATARS.chief} name="Lemon" size="sm" />
-              <div className="px-4 py-3 rounded-xl bg-[#F8FAFC] border border-slate-200 text-sm text-slate-500">
-                Lemon 正在结合你的笔记、日程与公司团队上下文思考...
+              {streamingMeta?.avatarUrl ? (
+                <AgentAvatar src={streamingMeta.avatarUrl} name={streamingMeta.agentName} size="sm" />
+              ) : (
+                <img
+                  src="/pwa-192x192.png"
+                  alt="Lemon"
+                  className="w-8 h-8 rounded-lg border border-amber-200 bg-amber-50 p-0.5 shrink-0 animate-pulse"
+                  style={{ imageRendering: 'pixelated' }}
+                />
+              )}
+              <div className="max-w-2xl px-4 py-3 rounded-xl bg-[#F8FAFC] border border-blue-200 text-slate-800">
+                <div className="flex items-center gap-2 text-[11px] font-medium text-blue-700 mb-1.5">
+                  <span>{streamingMeta?.agentName || 'Lemon'}</span>
+                  <span className="text-slate-400">·</span>
+                  <span className="text-slate-500">
+                    {streamingMeta?.provider || streamingMeta?.agentRole || '正在思考...'}
+                  </span>
+                </div>
+                {streamingText ? (
+                  <MarkdownView content={streamingText} />
+                ) : (
+                  <p className="text-sm text-slate-500">正在实时生成回复...</p>
+                )}
               </div>
             </div>
           )}
@@ -263,18 +571,45 @@ export function ChatHubView({
               {error}
             </div>
           )}
+          <div ref={streamEndRef} />
         </div>
 
-        {/* Prompt Starters & Composer */}
-        <div className="border-t border-slate-200 p-4 space-y-3 bg-white">
-          <div className="flex items-center gap-2 overflow-x-auto pb-1">
+        {/* Thumb-Friendly Command Chips + Prompt Starters + Composer */}
+        <div className="border-t border-slate-200 p-4 space-y-2.5 bg-white">
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+            <button
+              type="button"
+              onClick={() => appendChip('/圆桌 ')}
+              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-200 rounded-full whitespace-nowrap shrink-0"
+            >
+              <Users className="w-3 h-3" />
+              /圆桌
+            </button>
+            <button
+              type="button"
+              onClick={() => appendChip('/集群 ')}
+              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-blue-800 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-full whitespace-nowrap shrink-0"
+            >
+              <Cpu className="w-3 h-3" />
+              /集群
+            </button>
+            {agents.slice(0, 4).map((ag) => (
+              <button
+                key={ag.id}
+                type="button"
+                onClick={() => appendChip(`@${ag.name} `)}
+                className="px-2.5 py-1 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-full whitespace-nowrap shrink-0"
+              >
+                @{ag.name}
+              </button>
+            ))}
             {QUICK_PROMPTS.map((q) => (
               <button
                 key={q}
                 type="button"
                 disabled={loading}
                 onClick={() => void handleSend(q)}
-                className="px-3 py-1.5 text-xs font-medium text-slate-600 bg-slate-100 hover:bg-slate-200 hover:text-slate-900 rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
+                className="px-2.5 py-1 text-xs font-medium text-slate-500 bg-white border border-slate-200 hover:bg-slate-50 rounded-full whitespace-nowrap shrink-0 disabled:opacity-50"
               >
                 {q}
               </button>
@@ -286,22 +621,35 @@ export function ChatHubView({
               向 Lemon 发送指令或提问
             </label>
             <input
+              ref={inputRef}
               id="lemon-chat-input"
               type="text"
               value={input}
               onChange={(e) => setInput(e.target.value)}
-              placeholder="输入想法、日程安排，或让 Lemon 协调智能体团队处理任务..."
+              placeholder="直接提问，或输入 @Blueberry /圆桌 /集群（Ctrl+K 唤起全局指令）..."
               className="flex-1 min-h-[44px] px-4 py-2.5 text-sm bg-[#F8FAFC] border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#2563EB]/25 focus:border-[#2563EB]"
             />
-            <button
-              type="submit"
-              disabled={loading || !input.trim()}
-              aria-label="发送消息"
-              className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-4 py-2.5 text-sm font-medium text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
-            >
-              <Send className="w-4 h-4" />
-              <span className="hidden sm:inline">发送</span>
-            </button>
+            {loading && abortRef.current ? (
+              <button
+                type="button"
+                onClick={handleStopStream}
+                aria-label="停止生成"
+                className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-4 py-2.5 text-sm font-medium text-white bg-rose-600 hover:bg-rose-700 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              >
+                <Square className="w-3.5 h-3.5 fill-current" />
+                <span className="hidden sm:inline">停止</span>
+              </button>
+            ) : (
+              <button
+                type="submit"
+                disabled={loading || !input.trim()}
+                aria-label="发送消息"
+                className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-4 py-2.5 text-sm font-medium text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
+              >
+                <Send className="w-4 h-4" />
+                <span className="hidden sm:inline">发送</span>
+              </button>
+            )}
           </form>
         </div>
       </section>

@@ -116,6 +116,80 @@ export function ClusterView({ agents, onSaveAsNote }: ClusterViewProps) {
   const [error, setError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
+  // Real vs Demo node visibility (persisted in localStorage, honest empty state)
+  const [onlyRealMachines, setOnlyRealMachines] = useState<boolean>(() => {
+    try {
+      const saved = window.localStorage.getItem('lemon_cluster_only_real_v1');
+      if (saved === '1') return true;
+      if (saved === '0') return false;
+    } catch {
+      // ignore storage errors
+    }
+    return false;
+  });
+  const [autoFilterApplied, setAutoFilterApplied] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('lemon_cluster_only_real_v1') !== null;
+    } catch {
+      return false;
+    }
+  });
+  const [clearingDemo, setClearingDemo] = useState(false);
+
+  const realMachines = useMemo(
+    () => machines.filter((m) => m.connectionType === 'real_lan'),
+    [machines]
+  );
+  const simulatedMachines = useMemo(
+    () => machines.filter((m) => m.connectionType !== 'real_lan'),
+    [machines]
+  );
+  const visibleMachines = useMemo(
+    () => (onlyRealMachines ? realMachines : machines),
+    [machines, onlyRealMachines, realMachines]
+  );
+
+  const setOnlyRealPersisted = (next: boolean) => {
+    setOnlyRealMachines(next);
+    setAutoFilterApplied(true);
+    try {
+      window.localStorage.setItem('lemon_cluster_only_real_v1', next ? '1' : '0');
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  useEffect(() => {
+    if (!autoFilterApplied && realMachines.length > 0) {
+      setOnlyRealMachines(true);
+      setAutoFilterApplied(true);
+      try {
+        window.localStorage.setItem('lemon_cluster_only_real_v1', '1');
+      } catch {
+        // ignore storage errors
+      }
+    }
+  }, [autoFilterApplied, realMachines.length]);
+
+  const handleClearSimulatedMachines = async () => {
+    if (simulatedMachines.length === 0 || clearingDemo) return;
+    setClearingDemo(true);
+    setError(null);
+    try {
+      const targets = [...simulatedMachines];
+      for (const m of targets) {
+        await deleteClusterMachine(m.id);
+      }
+      setMachines((prev) => prev.filter((m) => m.connectionType === 'real_lan'));
+      flashToast(`已清除 ${targets.length} 个演示节点，仅保留真实设备`);
+      await refreshState(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '清除演示节点失败。');
+    } finally {
+      setClearingDemo(false);
+    }
+  };
+
   // Mobile Quick Command State
   const [quickGoal, setQuickGoal] = useState('');
   const [quickMode, setQuickMode] = useState<ClusterJobMode>('isolated_parallel');
@@ -927,8 +1001,36 @@ export function ClusterView({ agents, onSaveAsNote }: ClusterViewProps) {
 
               {/* Multi-PC Compact Grid Matrix (2-col mobile, 4-col desktop for 7-8 PCs) */}
               <div className="space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <h3 className="text-sm font-semibold text-slate-900">多机实时状态方阵（{machines.length} 台）</h3>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h3 className="text-sm font-semibold text-slate-900">
+                      多机实时状态方阵（{visibleMachines.length} 台
+                      {onlyRealMachines && simulatedMachines.length > 0 ? ` · 已隐藏 ${simulatedMachines.length} 台演示` : ''}）
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={() => setOnlyRealPersisted(!onlyRealMachines)}
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium rounded-full border transition-colors ${
+                        onlyRealMachines
+                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                          : 'bg-slate-100 text-slate-600 border-slate-200'
+                      }`}
+                    >
+                      {onlyRealMachines ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
+                      {onlyRealMachines ? '仅看真实电脑' : '显示含演示'}
+                    </button>
+                    {simulatedMachines.length > 0 && (
+                      <button
+                        type="button"
+                        disabled={clearingDemo}
+                        onClick={() => void handleClearSimulatedMachines()}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-full transition-colors disabled:opacity-50"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        {clearingDemo ? '清除中…' : `清除演示节点 (${simulatedMachines.length})`}
+                      </button>
+                    )}
+                  </div>
                   <button
                     type="button"
                     onClick={() => setSubTab('daemon')}
@@ -937,8 +1039,26 @@ export function ClusterView({ agents, onSaveAsNote }: ClusterViewProps) {
                     + 30秒接入更多电脑
                   </button>
                 </div>
+                {visibleMachines.length === 0 ? (
+                  <div className="p-5 rounded-xl border border-dashed border-slate-300 bg-slate-50/70 text-center space-y-2">
+                    <p className="text-xs font-medium text-slate-700">
+                      {onlyRealMachines && simulatedMachines.length > 0
+                        ? `当前无真实设备在线，已隐藏 ${simulatedMachines.length} 个演示节点`
+                        : '暂无已接入的电脑节点'}
+                    </p>
+                    {onlyRealMachines && simulatedMachines.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setOnlyRealPersisted(false)}
+                        className="px-3 py-1.5 text-xs font-medium text-[#2563EB] bg-white border border-slate-200 rounded-lg hover:bg-slate-50"
+                      >
+                        临时显示演示节点
+                      </button>
+                    )}
+                  </div>
+                ) : (
                 <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
-                  {machines.map((m) => {
+                  {visibleMachines.map((m) => {
                     const busy = m.slots.filter((s) => s.status === 'busy').length;
                     const online = m.status !== 'offline';
                     return (
@@ -978,6 +1098,7 @@ export function ClusterView({ agents, onSaveAsNote }: ClusterViewProps) {
                     );
                   })}
                 </div>
+                )}
               </div>
 
               {/* Recent Job Stream */}
@@ -1468,8 +1589,37 @@ export function ClusterView({ agents, onSaveAsNote }: ClusterViewProps) {
               )}
 
               {/* Machine Cards */}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={() => setOnlyRealPersisted(!onlyRealMachines)}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors ${
+                      onlyRealMachines
+                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                        : 'bg-slate-100 text-slate-600 border-slate-200'
+                    }`}
+                  >
+                    {onlyRealMachines ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+                    {onlyRealMachines
+                      ? `仅看真实电脑（${realMachines.length} 台）`
+                      : `显示全部节点（${machines.length} 台）`}
+                  </button>
+                  {simulatedMachines.length > 0 && (
+                    <button
+                      type="button"
+                      disabled={clearingDemo}
+                      onClick={() => void handleClearSimulatedMachines()}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-lg transition-colors disabled:opacity-50"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      {clearingDemo ? '清除中…' : `一键清除 ${simulatedMachines.length} 个演示节点`}
+                    </button>
+                  )}
+                </div>
+              </div>
               <div className="space-y-4">
-                {machines.map((machine) => {
+                {visibleMachines.map((machine) => {
                   const quota = calculateSlotAllocation({
                     cpuCores: machine.cpuCores,
                     ramGb: machine.ramGb,

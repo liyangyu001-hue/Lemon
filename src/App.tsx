@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Building2,
   Calendar,
@@ -9,10 +9,13 @@ import {
   LogOut,
   MessageSquare,
   Plus,
+  Search,
   Settings,
+  ShieldAlert,
 } from 'lucide-react';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { SettingsModal } from './components/SettingsModal';
+import { CommandPalette } from './components/CommandPalette';
 import { ChatHubView } from './components/ChatHubView';
 import { NotesView } from './components/NotesView';
 import { ScheduleView } from './components/ScheduleView';
@@ -22,7 +25,7 @@ import { ClusterView } from './components/ClusterView';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { useWorkspaceStore } from './lib/workspaceStore';
-import { AGENT_AVATARS } from './lib/seedData';
+import { fetchAiStatus, fetchClusterState, type AiBrainStatus } from './lib/apiClient';
 import type { WorkspaceTab } from './types';
 
 const NAV_ITEMS: Array<{
@@ -43,13 +46,65 @@ function WorkspaceApp() {
   const store = useWorkspaceStore();
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('chat');
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [pendingChatDraft, setPendingChatDraft] = useState<string | null>(null);
   const [companySubTab, setCompanySubTab] = useState<'org' | 'tasks' | 'spaces' | undefined>(undefined);
   const [focusedAgentId, setFocusedAgentId] = useState<string | null>(null);
+
+  // Unified live status heartbeat (honest online/offline reporting, never fake online)
+  const [brainStatus, setBrainStatus] = useState<AiBrainStatus | null>(null);
+  const [realOnlineCount, setRealOnlineCount] = useState<number>(0);
+  const [pendingApprovalCount, setPendingApprovalCount] = useState<number>(0);
+  const [statusSyncOk, setStatusSyncOk] = useState<boolean>(true);
+
+  useEffect(() => {
+    let alive = true;
+    const pollStatus = async () => {
+      try {
+        const [ai, cluster] = await Promise.all([fetchAiStatus(), fetchClusterState()]);
+        if (!alive) return;
+        setBrainStatus(ai);
+        setRealOnlineCount(
+          cluster.machines.filter(
+            (m) => m.connectionType === 'real_lan' && m.status === 'online'
+          ).length
+        );
+        setPendingApprovalCount(
+          cluster.jobs.filter((j) => j.status === 'pending_approval').length
+        );
+        setStatusSyncOk(true);
+      } catch {
+        if (alive) setStatusSyncOk(false);
+      }
+    };
+    void pollStatus();
+    const timer = window.setInterval(() => void pollStatus(), 15000);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+    };
+  }, []);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setPaletteOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   const handleOpenAgentSpace = (agentId: string) => {
     setFocusedAgentId(agentId);
     setCompanySubTab('spaces');
     setActiveTab('company');
+  };
+
+  const handleStartChatDraft = (draft: string) => {
+    setPendingChatDraft(draft);
+    setActiveTab('chat');
   };
 
   const currentNav = NAV_ITEMS.find((item) => item.id === activeTab) || NAV_ITEMS[0];
@@ -78,10 +133,10 @@ function WorkspaceApp() {
             className="inline-flex items-center gap-2.5 text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
           >
             <img
-              src={AGENT_AVATARS.chief}
+              src="/pwa-192x192.png"
               alt="Lemon"
-              referrerPolicy="no-referrer"
-              className="w-8 h-8 rounded-full object-cover border border-amber-200 bg-[#FBF9F2] shrink-0"
+              className="w-8 h-8 rounded-lg border border-amber-200 bg-amber-50 p-0.5 shrink-0"
+              style={{ imageRendering: 'pixelated' }}
             />
             <span>Lemon</span>
           </a>
@@ -163,8 +218,8 @@ function WorkspaceApp() {
 
       {/* Main Content Area */}
       <div className="flex-1 min-w-0 flex flex-col min-h-screen">
-        {/* Desktop Top Header */}
-        <header className="hidden lg:flex items-center justify-between gap-8 h-16 px-8 bg-white border-b border-slate-200 sticky top-0 z-20">
+        {/* Desktop Top Header: Mission Control Bar */}
+        <header className="hidden lg:flex items-center justify-between gap-4 h-16 px-8 bg-white border-b border-slate-200 sticky top-0 z-20">
           <div className="flex items-center gap-2 text-sm min-w-0">
             <span className="text-slate-400 whitespace-nowrap">{store.profile.companyName}</span>
             <span className="text-slate-300" aria-hidden="true">
@@ -173,29 +228,102 @@ function WorkspaceApp() {
             <h1 className="font-semibold text-slate-900 truncate">{currentNav.label}</h1>
           </div>
 
-          <button
-            type="button"
-            onClick={handleHeaderAction}
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            {activeTab === 'company' ? '发起结伴协作' : '速记笔记'}
-          </button>
+          <div className="flex items-center gap-2.5 shrink-0">
+            {/* Live Brain Status Pill */}
+            <button
+              type="button"
+              onClick={() => setSettingsOpen(true)}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-full border transition-colors whitespace-nowrap ${
+                !statusSyncOk
+                  ? 'bg-rose-50 text-rose-700 border-rose-200'
+                  : brainStatus?.ready
+                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
+                    : 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100'
+              }`}
+            >
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${
+                  !statusSyncOk
+                    ? 'bg-rose-500 animate-pulse'
+                    : brainStatus?.ready
+                      ? 'bg-emerald-500'
+                      : 'bg-amber-500'
+                }`}
+              />
+              {!statusSyncOk
+                ? '连接重连中'
+                : brainStatus?.ready
+                  ? `${brainStatus.activeProviderName} 就绪`
+                  : '待配置密钥'}
+            </button>
+
+            {/* Real Cluster Nodes Pill */}
+            <button
+              type="button"
+              onClick={() => setActiveTab('cluster')}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-full whitespace-nowrap transition-colors"
+            >
+              <Cpu className="w-3.5 h-3.5 text-blue-600" />
+              {realOnlineCount > 0 ? `${realOnlineCount} 台真机待命` : '暂无真机'}
+            </button>
+
+            {/* Pending Approvals Alert Badge */}
+            {pendingApprovalCount > 0 && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('cluster')}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-amber-900 bg-amber-100 hover:bg-amber-200 border border-amber-300 rounded-full whitespace-nowrap transition-colors"
+              >
+                <ShieldAlert className="w-3.5 h-3.5" />
+                {pendingApprovalCount} 待审批
+              </button>
+            )}
+
+            {/* Global Ctrl+K Command Palette Trigger */}
+            <button
+              type="button"
+              onClick={() => setPaletteOpen(true)}
+              className="inline-flex items-center gap-2 px-3 py-1.5 text-xs font-medium text-slate-600 bg-[#F8FAFC] hover:bg-slate-100 border border-slate-200 rounded-lg transition-colors whitespace-nowrap"
+            >
+              <Search className="w-3.5 h-3.5 text-slate-400" />
+              <span>快速指令</span>
+              <kbd className="px-1.5 py-0.5 text-[10px] font-mono text-slate-500 bg-white border border-slate-200 rounded">
+                Ctrl+K
+              </kbd>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleHeaderAction}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              {activeTab === 'company' ? '发起结伴协作' : '速记笔记'}
+            </button>
+          </div>
         </header>
 
         {/* Mobile Compact Top Bar (52px height, keeps sticky total <= 15% of 844px) */}
-        <header className="lg:hidden sticky top-0 z-30 h-[52px] px-4 bg-white/95 backdrop-blur-md border-b border-slate-200 flex items-center justify-between gap-3">
+        <header className="lg:hidden sticky top-0 z-30 h-[52px] px-4 bg-white/95 backdrop-blur-md border-b border-slate-200 flex items-center justify-between gap-2">
           <span className="inline-flex items-center gap-2 text-base font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0">
             <img
-              src={AGENT_AVATARS.chief}
+              src="/pwa-192x192.png"
               alt="Lemon"
-              referrerPolicy="no-referrer"
-              className="w-7 h-7 rounded-full object-cover border border-amber-200 bg-[#FBF9F2] shrink-0"
+              className="w-7 h-7 rounded-lg border border-amber-200 bg-amber-50 p-0.5 shrink-0"
+              style={{ imageRendering: 'pixelated' }}
             />
             <span>Lemon</span>
           </span>
           <h1 className="text-sm font-semibold text-slate-700 truncate">{currentNav.label}</h1>
           <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              aria-label="打开快速指令面板"
+              onClick={() => setPaletteOpen(true)}
+              className="min-w-[34px] min-h-[34px] flex items-center justify-center text-slate-600 bg-slate-100 rounded-lg shrink-0"
+            >
+              <Search className="w-4 h-4" />
+            </button>
             <button
               type="button"
               aria-label="打开设置"
@@ -205,24 +333,6 @@ function WorkspaceApp() {
               <Settings className="w-4 h-4" />
             </button>
             <PWAInstallButton compact />
-            {store.user ? (
-              <button
-                type="button"
-                onClick={() => void store.signOutUser()}
-                aria-label="退出云端账号"
-                className="min-h-[34px] px-2.5 text-xs font-medium text-slate-600 bg-slate-100 rounded-lg whitespace-nowrap shrink-0"
-              >
-                已同步
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => void store.signInWithGoogle()}
-                className="min-h-[34px] px-2.5 text-xs font-medium text-white bg-[#2563EB] rounded-lg whitespace-nowrap shrink-0"
-              >
-                云同步
-              </button>
-            )}
           </div>
         </header>
 
@@ -241,6 +351,8 @@ function WorkspaceApp() {
               onCreateTask={store.createTask}
               onToggleEvent={store.toggleEventCompleted}
               onNavigate={setActiveTab}
+              pendingDraft={pendingChatDraft}
+              onConsumeDraft={() => setPendingChatDraft(null)}
             />
           )}
 
@@ -345,6 +457,16 @@ function WorkspaceApp() {
       </div>
       <OfflineIndicator />
       <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />
+      <CommandPalette
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        agents={store.agents}
+        notes={store.notes}
+        onNavigate={setActiveTab}
+        onOpenSettings={() => setSettingsOpen(true)}
+        onStartChatDraft={handleStartChatDraft}
+        onOpenAgentSpace={handleOpenAgentSpace}
+      />
     </div>
   );
 }

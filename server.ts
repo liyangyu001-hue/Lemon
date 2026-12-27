@@ -33,6 +33,12 @@ import {
   type RuntimeSettings,
   type RuntimeSettingsPatch,
 } from './src/utils/settingsLogic.ts';
+import {
+  buildBrainStatusSummary,
+  extractJsonObject,
+  resolveProviderOrder,
+  type BrainProviderId,
+} from './src/utils/modelRouterLogic.ts';
 import { sanitizeId } from './src/utils/workspaceLogic.ts';
 import type {
   AgentMemoryCategory,
@@ -214,188 +220,9 @@ export async function startLemonServer(options: LemonServerOptions = {}) {
     res.json({ ok: true, model: MODEL });
   });
 
-  // 1. Muse Personal Assistant Chat
-  app.post('/api/ai/chat', async (req, res) => {
-    try {
-      const { message, history = [], context } = req.body as {
-        message?: string;
-        history?: Array<{ role: 'user' | 'assistant'; content: string }>;
-        context?: ContextSummary;
-      };
-      if (!message || typeof message !== 'string' || !message.trim()) {
-        res.status(400).json({ error: '请输入对话内容。' });
-        return;
-      }
-
-      const ai = getAiClient();
-      const contextBlock = buildContextPrompt(context);
-      const historyBlock = Array.isArray(history) && history.length > 0
-        ? history
-            .slice(-8)
-            .map((m) => `${m.role === 'user' ? '用户' : 'Lemon'}：${m.content}`)
-            .join('\n')
-        : '';
-
-      const prompt = [
-        contextBlock ? `【用户当前工作台上下文】\n${contextBlock}` : '',
-        historyBlock ? `【近期对话历史】\n${historyBlock}` : '',
-        `【用户最新消息】\n${message.trim()}`,
-      ]
-        .filter(Boolean)
-        .join('\n\n');
-
-      const interaction = await runInteractionWithRetry(() =>
-        ai.interactions.create({
-          model: MODEL,
-          input: prompt,
-          system_instruction:
-            '你是 Lemon，用户的个人执行助手与 AI 公司总管。你需要结合用户的笔记、日程、公司团队、服务网关与任务上下文，给出清晰、结构化、务实且可直接执行的中文建议。回答简洁有力，善用分点与明确行动项；当涉及排期或分工时，直接指明建议的智能体或时间段。',
-          generation_config: { thinking_level: 'low' },
-          store: false,
-        })
-      );
-
-      res.json({
-        reply: interaction.output_text?.trim() || '已完成思考，请补充更多细节以便我继续协助。',
-      });
-    } catch (error) {
-      const err = formatApiError(error);
-      res.status(err.status).json({ error: err.message });
-    }
-  });
-
-  // 2. AI Note Assistant (Summarize / Structure / Extract Actions)
-  app.post('/api/ai/note-assist', async (req, res) => {
-    try {
-      const { mode, title, content } = req.body as {
-        mode?: 'summarize' | 'structure' | 'extract_actions';
-        title?: string;
-        content?: string;
-      };
-      if (!content || typeof content !== 'string' || !content.trim()) {
-        res.status(400).json({ error: '笔记内容为空，请先输入内容再使用 AI 整理。' });
-        return;
-      }
-
-      const ai = getAiClient();
-
-      if (mode === 'extract_actions') {
-        const interaction = await runInteractionWithRetry(() =>
-          ai.interactions.create({
-            model: MODEL,
-            input: `请从以下笔记中提取可落地的任务与日程建议，返回严格 JSON：\n标题：${title || '未命名笔记'}\n内容：\n${content.slice(0, 12000)}`,
-            system_instruction:
-              '你是专业的知识管理与任务拆解助手。提取 2-4 条具体的任务或日程建议，使用简洁中文。',
-            generation_config: { thinking_level: 'low' },
-            response_format: {
-              type: 'text',
-              mime_type: 'application/json',
-              schema: {
-                type: 'object',
-                properties: {
-                  summary: { type: 'string', description: '一句话笔记核心提炼' },
-                  tags: { type: 'array', items: { type: 'string' }, description: '2-4 个简短中文标签' },
-                  suggestedTasks: {
-                    type: 'array',
-                    items: {
-                      type: 'object',
-                      properties: {
-                        title: { type: 'string' },
-                        description: { type: 'string' },
-                        priority: { type: 'string', enum: ['low', 'medium', 'high'] },
-                      },
-                      required: ['title', 'description', 'priority'],
-                    },
-                  },
-                  suggestedEvent: {
-                    type: 'object',
-                    properties: {
-                      title: { type: 'string' },
-                      startTime: { type: 'string', description: 'HH:MM 格式' },
-                      endTime: { type: 'string', description: 'HH:MM 格式' },
-                      category: { type: 'string' },
-                    },
-                    required: ['title', 'startTime', 'endTime', 'category'],
-                  },
-                },
-                required: ['summary', 'tags', 'suggestedTasks'],
-              },
-            },
-            store: false,
-          })
-        );
-
-        const parsed = JSON.parse(interaction.output_text?.trim() || '{}');
-        res.json({ mode, extracted: parsed });
-        return;
-      }
-
-      const instruction =
-        mode === 'structure'
-          ? '请将用户的笔记重新整理为清晰、专业、层次分明的中文 Markdown 文档（保留全部关键事实，补充清晰小标题、要点列表与下一步行动）。只输出整理后的正文，不要额外客套。'
-          : '请为这篇笔记撰写一份精炼的结构化摘要：包含「核心结论」「关键要点（3-5条）」「待跟进事项」，用清晰的中文 Markdown 输出。';
-
-      const interaction = await runInteractionWithRetry(() =>
-        ai.interactions.create({
-          model: MODEL,
-          input: `笔记标题：${title || '未命名笔记'}\n\n笔记正文：\n${content.slice(0, 15000)}`,
-          system_instruction: instruction,
-          generation_config: { thinking_level: 'low' },
-          store: false,
-        })
-      );
-
-      res.json({
-        mode: mode || 'summarize',
-        result: interaction.output_text?.trim() || '',
-      });
-    } catch (error) {
-      const err = formatApiError(error);
-      res.status(err.status).json({ error: err.message });
-    }
-  });
-
-  // 3. AI Schedule Assistant (Morning Brief & Conflict Optimization)
-  app.post('/api/ai/schedule-assist', async (req, res) => {
-    try {
-      const { date, events = [], tasks = [] } = req.body as {
-        date?: string;
-        events?: Array<{ title: string; startTime: string; endTime: string; priority: string; completed: boolean }>;
-        tasks?: Array<{ title: string; priority: string; status: string }>;
-      };
-      const ai = getAiClient();
-      const eventLines =
-        events.length > 0
-          ? events
-              .map((e) => `- ${e.startTime}-${e.endTime} ${e.title}（优先级：${e.priority}，${e.completed ? '已完成' : '待完成'}）`)
-              .join('\n')
-          : '当日暂无已排期日程';
-      const taskLines =
-        tasks.length > 0
-          ? tasks.map((t) => `- ${t.title}（优先级：${t.priority}，状态：${t.status}）`).join('\n')
-          : '暂无待办公司任务';
-
-      const interaction = await runInteractionWithRetry(() =>
-        ai.interactions.create({
-          model: MODEL,
-          input: `日期：${date || '今日'}\n\n【当日日程】\n${eventLines}\n\n【待推进任务】\n${taskLines}\n\n请生成一份简明扼要的「日程巡检与时间块优化建议」。`,
-          system_instruction:
-            '你是 Lemon 日程总管。请检查是否存在时间冲突、高优事项挤压或深度工作时间不足的问题，给出 3 条具体可执行的时间块排布建议，以及建议委派给 AI 智能体异步处理的事项。使用清晰简洁的中文。',
-          generation_config: { thinking_level: 'low' },
-          store: false,
-        })
-      );
-
-      res.json({ brief: interaction.output_text?.trim() || '' });
-    } catch (error) {
-      const err = formatApiError(error);
-      res.status(err.status).json({ error: err.message });
-    }
-  });
-
-  // --- AI Model Hive (蜂巢多模型聚合路由，全部密钥严格保留在服务端环境变量) ---
+  // --- Unified Multi-Provider AI Brain (Automatic Failover + SSE Streaming) ---
   interface HiveProviderDef {
-    id: string;
+    id: BrainProviderId;
     name: string;
     vendor: string;
     envVar: string;
@@ -415,7 +242,7 @@ export async function startLemonServer(options: LemonServerOptions = {}) {
       defaultModel: MODEL,
       models: [MODEL],
       getBaseUrl: () => '',
-      isConfigured: () => Boolean(process.env.GEMINI_API_KEY),
+      isConfigured: () => Boolean(process.env.GEMINI_API_KEY?.trim()),
       requiresKey: true,
     },
     {
@@ -464,6 +291,166 @@ export async function startLemonServer(options: LemonServerOptions = {}) {
     },
   ];
 
+  function getConfiguredProviderMap(): Partial<Record<BrainProviderId, boolean>> {
+    const map: Partial<Record<BrainProviderId, boolean>> = {};
+    for (const p of HIVE_PROVIDERS) {
+      map[p.id] = p.isConfigured();
+    }
+    return map;
+  }
+
+  function getDefaultProviderModels(): Partial<Record<BrainProviderId, string>> {
+    const map: Partial<Record<BrainProviderId, string>> = {};
+    for (const p of HIVE_PROVIDERS) {
+      map[p.id] = p.id === 'gemini' ? MODEL : p.defaultModel;
+    }
+    return map;
+  }
+
+  function getBrainStatus() {
+    return buildBrainStatusSummary(getConfiguredProviderMap(), getDefaultProviderModels());
+  }
+
+  function buildOpenAiEndpoint(baseUrl: string): string {
+    return baseUrl.endsWith('/v1')
+      ? `${baseUrl}/chat/completions`
+      : `${baseUrl}/v1/chat/completions`;
+  }
+
+  async function invokeUnifiedBrain(params: {
+    providerId?: string;
+    modelId?: string;
+    systemInstruction: string;
+    input: string;
+    thinkingLevel?: 'minimal' | 'low' | 'medium';
+    jsonMode?: boolean;
+    responseSchema?: unknown;
+    temperature?: number;
+  }): Promise<{
+    text: string;
+    usedProviderId: BrainProviderId;
+    usedProvider: string;
+    usedModel: string;
+    fellBackToGemini: boolean;
+  }> {
+    const order = resolveProviderOrder(params.providerId, getConfiguredProviderMap());
+    if (order.length === 0) {
+      throw new Error('未检测到任何可用的 AI 密钥，请在左下角「设置中心」填入 DeepSeek / Gemini / OpenAI 密钥或本地 Ollama 地址。');
+    }
+
+    let lastError: unknown;
+    for (const pid of order) {
+      const provider = HIVE_PROVIDERS.find((p) => p.id === pid);
+      if (!provider) continue;
+
+      if (provider.id === 'gemini') {
+        try {
+          const ai = getAiClient();
+          const chosenModel = MODEL;
+          const createReq: Record<string, unknown> = {
+            model: chosenModel,
+            input: params.input,
+            system_instruction: params.systemInstruction,
+            generation_config: { thinking_level: params.thinkingLevel || 'low' },
+            store: false,
+          };
+          if (params.jsonMode && params.responseSchema) {
+            createReq.response_format = {
+              type: 'text',
+              mime_type: 'application/json',
+              schema: params.responseSchema,
+            };
+          }
+          const interaction = (await runInteractionWithRetry(() =>
+            ai.interactions.create(createReq as Parameters<typeof ai.interactions.create>[0])
+          )) as { output_text?: string };
+          const text = interaction.output_text?.trim();
+          if (text) {
+            return {
+              text,
+              usedProviderId: 'gemini',
+              usedProvider: provider.name,
+              usedModel: chosenModel,
+              fellBackToGemini: Boolean(params.providerId && params.providerId !== 'gemini'),
+            };
+          }
+        } catch (err) {
+          lastError = err;
+        }
+        continue;
+      }
+
+      // OpenAI-compatible provider (DeepSeek / OpenAI / OpenRouter / Ollama)
+      const baseUrl = provider.getBaseUrl();
+      const chosenModel =
+        params.modelId && provider.models.includes(params.modelId)
+          ? params.modelId
+          : provider.defaultModel;
+      const endpoint = buildOpenAiEndpoint(baseUrl);
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 45000);
+      try {
+        const headers: Record<string, string> = {
+          'Content-Type': 'application/json',
+          'User-Agent': 'Lemon-Model-Hive/2.0',
+        };
+        if (provider.requiresKey) {
+          headers.Authorization = `Bearer ${(process.env[provider.envVar] || '').trim()}`;
+        }
+        const sysPrompt = params.jsonMode
+          ? `${params.systemInstruction}\n\n严格要求：仅输出合法 JSON 对象，不要包含额外解释文字。`
+          : params.systemInstruction;
+        const bodyObj: Record<string, unknown> = {
+          model: chosenModel,
+          messages: [
+            { role: 'system', content: sysPrompt },
+            { role: 'user', content: params.input },
+          ],
+          temperature: params.temperature ?? (params.jsonMode ? 0.2 : 0.4),
+        };
+        if (params.jsonMode) {
+          bodyObj.response_format = { type: 'json_object' };
+        }
+        const response = await fetch(endpoint, {
+          method: 'POST',
+          signal: controller.signal,
+          headers,
+          body: JSON.stringify(bodyObj),
+        });
+        if (!response.ok) {
+          const errBody = await response.text().catch(() => '');
+          lastError = new Error(`${provider.name} HTTP ${response.status}: ${errBody.slice(0, 200)}`);
+          continue;
+        }
+        const data = (await response.json()) as {
+          choices?: Array<{ message?: { content?: string } }>;
+        };
+        const content = data.choices?.[0]?.message?.content?.trim();
+        if (content) {
+          return {
+            text: content,
+            usedProviderId: provider.id,
+            usedProvider: provider.name,
+            usedModel: chosenModel,
+            fellBackToGemini: false,
+          };
+        }
+      } catch (err) {
+        lastError = err;
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    throw lastError instanceof Error
+      ? lastError
+      : new Error('所有已配置的 AI 模型通道暂时均未返回有效结果，请检查网络或密钥。');
+  }
+
+  app.get('/api/ai/status', (_req, res) => {
+    res.json(getBrainStatus());
+  });
+
   app.get('/api/hive/providers', (_req, res) => {
     res.json({
       providers: HIVE_PROVIDERS.map((p) => ({
@@ -472,10 +459,420 @@ export async function startLemonServer(options: LemonServerOptions = {}) {
         vendor: p.vendor,
         envVar: p.envVar,
         configured: p.isConfigured(),
-        defaultModel: p.defaultModel,
-        models: p.models,
+        defaultModel: p.id === 'gemini' ? MODEL : p.defaultModel,
+        models: p.id === 'gemini' ? [MODEL] : p.models,
       })),
     });
+  });
+
+  // 1. Muse Personal Assistant Chat (Unified Brain)
+  app.post('/api/ai/chat', async (req, res) => {
+    try {
+      const { message, history = [], context, targetAgentId, targetAgent } = req.body as {
+        message?: string;
+        history?: Array<{ role: 'user' | 'assistant'; content: string }>;
+        context?: ContextSummary;
+        targetAgentId?: string;
+        targetAgent?: { name?: string; role?: string; department?: string; systemPrompt?: string };
+      };
+      if (!message || typeof message !== 'string' || !message.trim()) {
+        res.status(400).json({ error: '请输入对话内容。' });
+        return;
+      }
+
+      const contextBlock = buildContextPrompt(context);
+      const historyBlock = Array.isArray(history) && history.length > 0
+        ? history
+            .slice(-8)
+            .map((m) => `${m.role === 'user' ? '用户' : 'Lemon'}：${m.content}`)
+            .join('\n')
+        : '';
+
+      const spaceContext = targetAgentId
+        ? buildAgentSpacePromptContext(
+            readAgentSpace(targetAgentId, {
+              agentId: targetAgentId,
+              name: targetAgent?.name || '智能体',
+              role: targetAgent?.role || '协作专家',
+              department: targetAgent?.department || 'AI 公司',
+            }),
+            1600
+          )
+        : '';
+
+      const systemInstruction = targetAgentId && targetAgent?.name
+        ? [
+            `你是 ${targetAgent.name}（${targetAgent.department || 'AI 公司'} · ${targetAgent.role || '成员'}）。${targetAgent.systemPrompt || ''}`,
+            spaceContext,
+            '请结合用户的工作台上下文与你专属工作空间里的记忆和技能，给出简洁、专业、可直接落地的中文回复。',
+          ]
+            .filter(Boolean)
+            .join('\n\n')
+        : [
+            '你是 Lemon，用户的个人执行助手与 AI 公司总管。你需要结合用户的笔记、日程、公司团队、服务网关与任务上下文，给出清晰、结构化、务实且可直接执行的中文建议。回答简洁有力，善用分点与明确行动项；当涉及排期或分工时，直接指明建议的智能体或时间段。',
+            spaceContext,
+          ]
+            .filter(Boolean)
+            .join('\n\n');
+
+      const prompt = [
+        contextBlock ? `【用户当前工作台上下文】\n${contextBlock}` : '',
+        historyBlock ? `【近期对话历史】\n${historyBlock}` : '',
+        `【用户最新消息】\n${message.trim()}`,
+      ]
+        .filter(Boolean)
+        .join('\n\n');
+
+      const result = await invokeUnifiedBrain({
+        input: prompt,
+        systemInstruction,
+        thinkingLevel: 'low',
+      });
+
+      res.json({
+        reply: result.text || '已完成思考，请补充更多细节以便我继续协助。',
+        usedProviderId: result.usedProviderId,
+        usedProvider: result.usedProvider,
+        usedModel: result.usedModel,
+      });
+    } catch (error) {
+      const err = formatApiError(error);
+      res.status(err.status).json({ error: err.message });
+    }
+  });
+
+  // 1b. Real-Time SSE Streaming Chat (Supports @agent persona + isolated workspace memory injection)
+  app.post('/api/ai/chat/stream', async (req, res) => {
+    const { message, history = [], context, targetAgentId, targetAgent } = req.body as {
+      message?: string;
+      history?: Array<{ role: 'user' | 'assistant'; content: string }>;
+      context?: ContextSummary;
+      targetAgentId?: string;
+      targetAgent?: { name?: string; role?: string; department?: string; systemPrompt?: string };
+    };
+    if (!message || typeof message !== 'string' || !message.trim()) {
+      res.status(400).json({ error: '请输入对话内容。' });
+      return;
+    }
+
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders?.();
+
+    const sendEvent = (payload: Record<string, unknown>) => {
+      if (!res.writableEnded) {
+        res.write(`data: ${JSON.stringify(payload)}\n\n`);
+      }
+    };
+
+    const abortController = new AbortController();
+    res.on('close', () => {
+      if (!res.writableEnded) {
+        abortController.abort();
+      }
+    });
+
+    try {
+      const contextBlock = buildContextPrompt(context);
+      const historyBlock = Array.isArray(history) && history.length > 0
+        ? history
+            .slice(-8)
+            .map((m) => `${m.role === 'user' ? '用户' : '助手'}：${m.content}`)
+            .join('\n')
+        : '';
+
+      const spaceContext = targetAgentId
+        ? buildAgentSpacePromptContext(
+            readAgentSpace(targetAgentId, {
+              agentId: targetAgentId,
+              name: targetAgent?.name || '智能体',
+              role: targetAgent?.role || '协作专家',
+              department: targetAgent?.department || 'AI 公司',
+            }),
+            1600
+          )
+        : '';
+
+      const systemInstruction = targetAgentId && targetAgent?.name
+        ? [
+            `你是 ${targetAgent.name}（${targetAgent.department || 'AI 公司'} · ${targetAgent.role || '成员'}）。${targetAgent.systemPrompt || ''}`,
+            spaceContext,
+            '请结合用户的工作台上下文与你专属工作空间里的记忆和技能，给出简洁、专业、可直接落地的中文回复。',
+          ]
+            .filter(Boolean)
+            .join('\n\n')
+        : [
+            '你是 Lemon，用户的个人执行助手与 AI 公司总管。你需要结合用户的笔记、日程、公司团队、服务网关与任务上下文，给出清晰、结构化、务实且可直接执行的中文建议。回答简洁有力，善用分点与明确行动项；当涉及排期或分工时，直接指明建议的智能体或时间段。',
+            spaceContext,
+          ]
+            .filter(Boolean)
+            .join('\n\n');
+
+      const prompt = [
+        contextBlock ? `【用户当前工作台上下文】\n${contextBlock}` : '',
+        historyBlock ? `【近期对话历史】\n${historyBlock}` : '',
+        `【用户最新消息】\n${message.trim()}`,
+      ]
+        .filter(Boolean)
+        .join('\n\n');
+
+      const order = resolveProviderOrder(undefined, getConfiguredProviderMap());
+      if (order.length === 0) {
+        sendEvent({
+          type: 'error',
+          error: '未检测到任何可用的 AI 密钥，请在左下角「设置中心」填入 DeepSeek / Gemini / OpenAI 密钥或本地 Ollama 地址。',
+        });
+        res.end();
+        return;
+      }
+
+      let streamed = false;
+      let lastError: unknown;
+
+      for (const pid of order) {
+        if (abortController.signal.aborted) break;
+        const provider = HIVE_PROVIDERS.find((p) => p.id === pid);
+        if (!provider) continue;
+
+        if (provider.id === 'gemini') {
+          try {
+            const result = await invokeUnifiedBrain({
+              providerId: 'gemini',
+              input: prompt,
+              systemInstruction,
+              thinkingLevel: 'low',
+            });
+            const text = result.text;
+            const chunkSize = 18;
+            for (let i = 0; i < text.length; i += chunkSize) {
+              if (abortController.signal.aborted) break;
+              sendEvent({ type: 'delta', text: text.slice(i, i + chunkSize) });
+            }
+            sendEvent({
+              type: 'done',
+              providerId: result.usedProviderId,
+              provider: result.usedProvider,
+              model: result.usedModel,
+            });
+            streamed = true;
+            break;
+          } catch (err) {
+            lastError = err;
+            continue;
+          }
+        }
+
+        const endpoint = buildOpenAiEndpoint(provider.getBaseUrl());
+        const chosenModel = provider.defaultModel;
+        const headers: Record<string, string> = {
+          'Content-Type': 'application/json',
+          'User-Agent': 'Lemon-Model-Hive/2.0',
+        };
+        if (provider.requiresKey) {
+          headers.Authorization = `Bearer ${(process.env[provider.envVar] || '').trim()}`;
+        }
+
+        try {
+          const upstream = await fetch(endpoint, {
+            method: 'POST',
+            signal: abortController.signal,
+            headers,
+            body: JSON.stringify({
+              model: chosenModel,
+              messages: [
+                { role: 'system', content: systemInstruction },
+                { role: 'user', content: prompt },
+              ],
+              temperature: 0.4,
+              stream: true,
+            }),
+          });
+          if (!upstream.ok || !upstream.body) {
+            const errTxt = await upstream.text().catch(() => '');
+            lastError = new Error(`${provider.name} HTTP ${upstream.status}: ${errTxt.slice(0, 180)}`);
+            continue;
+          }
+
+          sendEvent({
+            type: 'meta',
+            providerId: provider.id,
+            provider: provider.name,
+            model: chosenModel,
+          });
+
+          const reader = upstream.body.getReader();
+          const decoder = new TextDecoder('utf-8');
+          let buffer = '';
+          let gotAnyDelta = false;
+
+          while (!abortController.signal.aborted) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+            const lines = buffer.split(/\r?\n/);
+            buffer = lines.pop() || '';
+            for (const rawLine of lines) {
+              const line = rawLine.trim();
+              if (!line.startsWith('data:')) continue;
+              const payload = line.slice(5).trim();
+              if (!payload || payload === '[DONE]') continue;
+              try {
+                const parsed = JSON.parse(payload) as {
+                  choices?: Array<{ delta?: { content?: string } }>;
+                };
+                const deltaText = parsed.choices?.[0]?.delta?.content;
+                if (deltaText) {
+                  gotAnyDelta = true;
+                  sendEvent({ type: 'delta', text: deltaText });
+                }
+              } catch {
+                // Skip malformed keep-alive chunk
+              }
+            }
+          }
+
+          if (gotAnyDelta || abortController.signal.aborted) {
+            sendEvent({
+              type: 'done',
+              providerId: provider.id,
+              provider: provider.name,
+              model: chosenModel,
+            });
+            streamed = true;
+            break;
+          }
+        } catch (err) {
+          if (abortController.signal.aborted) {
+            streamed = true;
+            break;
+          }
+          lastError = err;
+        }
+      }
+
+      if (!streamed && !abortController.signal.aborted) {
+        const msg = lastError instanceof Error ? lastError.message : '流式对话请求失败。';
+        sendEvent({ type: 'error', error: msg });
+      }
+    } catch (error) {
+      const err = formatApiError(error);
+      sendEvent({ type: 'error', error: err.message });
+    } finally {
+      if (!res.writableEnded) res.end();
+    }
+  });
+
+  // 2. AI Note Assistant (Summarize / Structure / Extract Actions)
+  app.post('/api/ai/note-assist', async (req, res) => {
+    try {
+      const { mode, title, content } = req.body as {
+        mode?: 'summarize' | 'structure' | 'extract_actions';
+        title?: string;
+        content?: string;
+      };
+      if (!content || typeof content !== 'string' || !content.trim()) {
+        res.status(400).json({ error: '笔记内容为空，请先输入内容再使用 AI 整理。' });
+        return;
+      }
+
+      if (mode === 'extract_actions') {
+        const result = await invokeUnifiedBrain({
+          input: `请从以下笔记中提取可落地的任务与日程建议，返回严格 JSON：\n标题：${title || '未命名笔记'}\n内容：\n${content.slice(0, 12000)}\nJSON 字段：summary(string), tags(string[]), suggestedTasks([{title,description,priority:low|medium|high}]), suggestedEvent({title,startTime,endTime,category})`,
+          systemInstruction:
+            '你是专业的知识管理与任务拆解助手。提取 2-4 条具体的任务或日程建议，使用简洁中文。',
+          thinkingLevel: 'low',
+          jsonMode: true,
+          responseSchema: {
+            type: 'object',
+            properties: {
+              summary: { type: 'string', description: '一句话笔记核心提炼' },
+              tags: { type: 'array', items: { type: 'string' }, description: '2-4 个简短中文标签' },
+              suggestedTasks: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    title: { type: 'string' },
+                    description: { type: 'string' },
+                    priority: { type: 'string', enum: ['low', 'medium', 'high'] },
+                  },
+                  required: ['title', 'description', 'priority'],
+                },
+              },
+              suggestedEvent: {
+                type: 'object',
+                properties: {
+                  title: { type: 'string' },
+                  startTime: { type: 'string', description: 'HH:MM 格式' },
+                  endTime: { type: 'string', description: 'HH:MM 格式' },
+                  category: { type: 'string' },
+                },
+                required: ['title', 'startTime', 'endTime', 'category'],
+              },
+            },
+            required: ['summary', 'tags', 'suggestedTasks'],
+          },
+        });
+
+        const parsed = extractJsonObject(result.text) || {};
+        res.json({ mode, extracted: parsed, usedProvider: result.usedProvider });
+        return;
+      }
+
+      const instruction =
+        mode === 'structure'
+          ? '请将用户的笔记重新整理为清晰、专业、层次分明的中文 Markdown 文档（保留全部关键事实，补充清晰小标题、要点列表与下一步行动）。只输出整理后的正文，不要额外客套。'
+          : '请为这篇笔记撰写一份精炼的结构化摘要：包含「核心结论」「关键要点（3-5条）」「待跟进事项」，用清晰的中文 Markdown 输出。';
+
+      const result = await invokeUnifiedBrain({
+        input: `笔记标题：${title || '未命名笔记'}\n\n笔记正文：\n${content.slice(0, 15000)}`,
+        systemInstruction: instruction,
+        thinkingLevel: 'low',
+      });
+
+      res.json({
+        mode: mode || 'summarize',
+        result: result.text || '',
+        usedProvider: result.usedProvider,
+      });
+    } catch (error) {
+      const err = formatApiError(error);
+      res.status(err.status).json({ error: err.message });
+    }
+  });
+
+  // 3. AI Schedule Assistant (Morning Brief & Conflict Optimization)
+  app.post('/api/ai/schedule-assist', async (req, res) => {
+    try {
+      const { date, events = [], tasks = [] } = req.body as {
+        date?: string;
+        events?: Array<{ title: string; startTime: string; endTime: string; priority: string; completed: boolean }>;
+        tasks?: Array<{ title: string; priority: string; status: string }>;
+      };
+      const eventLines =
+        events.length > 0
+          ? events
+              .map((e) => `- ${e.startTime}-${e.endTime} ${e.title}（优先级：${e.priority}，${e.completed ? '已完成' : '待完成'}）`)
+              .join('\n')
+          : '当日暂无已排期日程';
+      const taskLines =
+        tasks.length > 0
+          ? tasks.map((t) => `- ${t.title}（优先级：${t.priority}，状态：${t.status}）`).join('\n')
+          : '暂无待办公司任务';
+
+      const result = await invokeUnifiedBrain({
+        input: `日期：${date || '今日'}\n\n【当日日程】\n${eventLines}\n\n【待推进任务】\n${taskLines}\n\n请生成一份简明扼要的「日程巡检与时间块优化建议」。`,
+        systemInstruction:
+          '你是 Lemon 日程总管。请检查是否存在时间冲突、高优事项挤压或深度工作时间不足的问题，给出 3 条具体可执行的时间块排布建议，以及建议委派给 AI 智能体异步处理的事项。使用清晰简洁的中文。',
+        thinkingLevel: 'low',
+      });
+
+      res.json({ brief: result.text || '', usedProvider: result.usedProvider });
+    } catch (error) {
+      const err = formatApiError(error);
+      res.status(err.status).json({ error: err.message });
+    }
   });
 
   async function invokeHiveModel(params: {
@@ -490,77 +887,7 @@ export async function startLemonServer(options: LemonServerOptions = {}) {
     usedModel: string;
     fellBackToGemini: boolean;
   }> {
-    const requested = HIVE_PROVIDERS.find((p) => p.id === params.providerId);
-    if (requested && requested.id !== 'gemini' && requested.isConfigured()) {
-      const baseUrl = requested.getBaseUrl();
-      const chosenModel =
-        params.modelId && requested.models.includes(params.modelId)
-          ? params.modelId
-          : requested.defaultModel;
-      const endpoint = baseUrl.endsWith('/v1')
-        ? `${baseUrl}/chat/completions`
-        : `${baseUrl}/v1/chat/completions`;
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 25000);
-      try {
-        const headers: Record<string, string> = {
-          'Content-Type': 'application/json',
-          'User-Agent': 'Lemon-Model-Hive/1.0',
-        };
-        if (requested.requiresKey) {
-          const apiKey = (process.env[requested.envVar] || '').trim();
-          headers.Authorization = `Bearer ${apiKey}`;
-        }
-        const response = await fetch(endpoint, {
-          method: 'POST',
-          signal: controller.signal,
-          headers,
-          body: JSON.stringify({
-            model: chosenModel,
-            messages: [
-              { role: 'system', content: params.systemInstruction },
-              { role: 'user', content: params.input },
-            ],
-            temperature: 0.4,
-          }),
-        });
-        if (response.ok) {
-          const data = (await response.json()) as {
-            choices?: Array<{ message?: { content?: string } }>;
-          };
-          const content = data.choices?.[0]?.message?.content?.trim();
-          if (content) {
-            return {
-              text: content,
-              usedProvider: requested.name,
-              usedModel: chosenModel,
-              fellBackToGemini: false,
-            };
-          }
-        }
-      } catch {
-        // Fallback cleanly to built-in Gemini so agent work never stalls
-      } finally {
-        clearTimeout(timer);
-      }
-    }
-
-    const ai = getAiClient();
-    const interaction = await runInteractionWithRetry(() =>
-      ai.interactions.create({
-        model: MODEL,
-        input: params.input,
-        system_instruction: params.systemInstruction,
-        generation_config: { thinking_level: params.thinkingLevel || 'medium' },
-        store: false,
-      })
-    );
-    return {
-      text: interaction.output_text?.trim() || '任务已处理完成。',
-      usedProvider: 'Google Gemini（内置默认）',
-      usedModel: MODEL,
-      fellBackToGemini: Boolean(requested && requested.id !== 'gemini'),
-    };
+    return invokeUnifiedBrain(params);
   }
 
   // 4. AI Company Agent Task Execution (Routed through AI Model Hive + Agent Workspace Context)
@@ -630,34 +957,26 @@ export async function startLemonServer(options: LemonServerOptions = {}) {
         return;
       }
 
-      const ai = getAiClient();
       const roster = agents
         .map((a) => `ID=${a.id} | 姓名=${a.name} | 职位=${a.role} | 部门=${a.department} | 技能=${a.skills.join('、')}`)
         .join('\n');
 
-      const interaction = await runInteractionWithRetry(() =>
-        ai.interactions.create({
-          model: MODEL,
-          input: `任务标题：${title}\n任务说明：${description || '无'}\n\n可选智能体团队：\n${roster}\n\n请选择最适合承接此任务的智能体 ID，并说明派单理由。`,
-          system_instruction: '你是 AI 公司调度中枢，负责根据技能匹配度将任务精准分配给最合适的智能体。',
-          generation_config: { thinking_level: 'minimal' },
-          response_format: {
-            type: 'text',
-            mime_type: 'application/json',
-            schema: {
-              type: 'object',
-              properties: {
-                agentId: { type: 'string' },
-                reason: { type: 'string' },
-              },
-              required: ['agentId', 'reason'],
-            },
+      const result = await invokeUnifiedBrain({
+        input: `任务标题：${title}\n任务说明：${description || '无'}\n\n可选智能体团队：\n${roster}\n\n请选择最适合承接此任务的智能体 ID，并说明派单理由。返回 JSON：{"agentId":"...","reason":"..."}`,
+        systemInstruction: '你是 AI 公司调度中枢，负责根据技能匹配度将任务精准分配给最合适的智能体。',
+        thinkingLevel: 'minimal',
+        jsonMode: true,
+        responseSchema: {
+          type: 'object',
+          properties: {
+            agentId: { type: 'string' },
+            reason: { type: 'string' },
           },
-          store: false,
-        })
-      );
+          required: ['agentId', 'reason'],
+        },
+      });
 
-      const parsed = JSON.parse(interaction.output_text?.trim() || '{}') as { agentId?: string; reason?: string };
+      const parsed = (extractJsonObject(result.text) || {}) as { agentId?: string; reason?: string };
       const matched = agents.find((a) => a.id === parsed.agentId) || agents[0];
       res.json({
         agentId: matched.id,
@@ -684,7 +1003,6 @@ export async function startLemonServer(options: LemonServerOptions = {}) {
         return;
       }
 
-      const ai = getAiClient();
       const modeDesc =
         mode === 'debate'
           ? '多视角审辩模式：每位智能体从各自专业立场提出观点、指出前序方案的盲区与风险，并给出修正建议。'
@@ -697,6 +1015,8 @@ export async function startLemonServer(options: LemonServerOptions = {}) {
         .slice(-6)
         .map((m) => `${m.senderName}（${m.senderRole}）：${m.content}`)
         .join('\n\n');
+      let lastProvider = '';
+      let lastModel = '';
 
       for (const agent of agents.slice(0, 4)) {
         const priorTurnText = transcript
@@ -724,26 +1044,24 @@ export async function startLemonServer(options: LemonServerOptions = {}) {
           1200
         );
 
-        const interaction = await runInteractionWithRetry(() =>
-          ai.interactions.create({
-            model: MODEL,
-            input: stepInput,
-            system_instruction: [
-              `你正在参与一场多智能体结伴办公会议。你的身份是 ${agent.name}（${agent.department} · ${agent.role}）。${agent.systemPrompt}`,
-              agentSpaceContext,
-            ]
-              .filter(Boolean)
-              .join('\n\n'),
-            generation_config: { thinking_level: 'low' },
-            store: false,
-          })
-        );
+        const turnRes = await invokeUnifiedBrain({
+          input: stepInput,
+          systemInstruction: [
+            `你正在参与一场多智能体结伴办公会议。你的身份是 ${agent.name}（${agent.department} · ${agent.role}）。${agent.systemPrompt}`,
+            agentSpaceContext,
+          ]
+            .filter(Boolean)
+            .join('\n\n'),
+          thinkingLevel: 'low',
+        });
+        lastProvider = turnRes.usedProvider;
+        lastModel = turnRes.usedModel;
 
         transcript.push({
           agentId: agent.id,
           senderName: agent.name,
           senderRole: agent.role,
-          content: interaction.output_text?.trim() || '已完成本环节协作建议。',
+          content: turnRes.text || '已完成本环节协作建议。',
         });
       }
 
@@ -756,19 +1074,17 @@ export async function startLemonServer(options: LemonServerOptions = {}) {
         '请将以上团队讨论整合为一份简洁、可直接保存为知识笔记的「协作结论与行动清单」（中文 Markdown）。',
       ].join('\n\n');
 
-      const synthesis = await runInteractionWithRetry(() =>
-        ai.interactions.create({
-          model: MODEL,
-          input: synthInput,
-          system_instruction: '你是 Lemon 总管，负责将多智能体协作讨论收敛为结构化共识文档与明确行动项。',
-          generation_config: { thinking_level: 'low' },
-          store: false,
-        })
-      );
+      const synthesis = await invokeUnifiedBrain({
+        input: synthInput,
+        systemInstruction: '你是 Lemon 总管，负责将多智能体协作讨论收敛为结构化共识文档与明确行动项。',
+        thinkingLevel: 'low',
+      });
 
       res.json({
         turns: transcript,
-        summary: synthesis.output_text?.trim() || '',
+        summary: synthesis.text || '',
+        usedProvider: synthesis.usedProvider || lastProvider,
+        usedModel: synthesis.usedModel || lastModel,
       });
     } catch (error) {
       const err = formatApiError(error);
@@ -792,7 +1108,6 @@ export async function startLemonServer(options: LemonServerOptions = {}) {
         return;
       }
 
-      const ai = getAiClient();
       const ctxBlock = buildContextPrompt(workspaceContext);
       const input = [
         `自动化工作流：${workflowName || '未命名工作流'}`,
@@ -805,18 +1120,15 @@ export async function startLemonServer(options: LemonServerOptions = {}) {
         .filter(Boolean)
         .join('\n\n');
 
-      const interaction = await runInteractionWithRetry(() =>
-        ai.interactions.create({
-          model: MODEL,
-          input,
-          system_instruction: `你是自动化工作流节点执行者 ${agent.name}（${agent.role}）。${agent.systemPrompt}`,
-          generation_config: { thinking_level: 'low' },
-          store: false,
-        })
-      );
+      const result = await invokeUnifiedBrain({
+        input,
+        systemInstruction: `你是自动化工作流节点执行者 ${agent.name}（${agent.role}）。${agent.systemPrompt}`,
+        thinkingLevel: 'low',
+      });
 
       res.json({
-        output: interaction.output_text?.trim() || '节点执行完成。',
+        output: result.text || '节点执行完成。',
+        usedProvider: result.usedProvider,
       });
     } catch (error) {
       const err = formatApiError(error);
@@ -1233,7 +1545,7 @@ export async function startLemonServer(options: LemonServerOptions = {}) {
       st.durationMs = 0;
     }
 
-    const hasGeminiKey = Boolean(process.env.GEMINI_API_KEY?.trim());
+    const hasAnyAiKey = getBrainStatus().ready;
     let waitingForRealLanWorker = false;
 
     for (const wave of dag.waves) {
@@ -1258,15 +1570,14 @@ export async function startLemonServer(options: LemonServerOptions = {}) {
             if (st.actionType === 'sys_health') {
               st.output = buildSimulatedHealthReport(machine);
               st.status = 'completed';
-            } else if (!hasGeminiKey) {
+            } else if (!hasAnyAiKey) {
               st.output = [
                 `[${machine?.name || '演示节点'} / ${slot?.name || '默认个体'}] 已收到指令：「${st.title}」`,
                 `- 动作类型：${st.actionType || 'ai_task'}`,
-                '- 当前未配置 `GEMINI_API_KEY`，演示节点返回本地占位摘要；接入真实局域网电脑后即可直接执行 `sys_health`、`local_ollama` 或白名单脚本。',
+                '- 当前未配置任何 AI 密钥，演示节点返回本地占位摘要；请在「设置中心」填入 DeepSeek / Gemini / OpenAI 密钥或接入真实局域网电脑。',
               ].join('\n');
               st.status = 'completed';
             } else {
-              const ai = getAiClient();
               const upstreamText = st.dependsOn
                 .map((depId) => job.subtasks.find((s) => s.id === depId))
                 .filter((d): d is ClusterSubTask => Boolean(d && d.output))
@@ -1290,17 +1601,13 @@ export async function startLemonServer(options: LemonServerOptions = {}) {
                 '请以该隔离计算个体的视角，直接输出精炼、高密度、可落地的执行结果（120-240字中文 Markdown）。',
               ].join('\n\n');
 
-              const interaction = await runInteractionWithRetry(() =>
-                ai.interactions.create({
-                  model: MODEL,
-                  input: prompt,
-                  system_instruction:
-                    '你是 Lemon 局域网多机集群中的独立计算个体。你只专注于本隔离沙箱内的子任务，输出结构化交付物，若收到上游跨机结果则精准承接整合。',
-                  generation_config: { thinking_level: 'low' },
-                  store: false,
-                })
-              );
-              st.output = interaction.output_text?.trim() || '已完成独立计算交付。';
+              const brainRes = await invokeUnifiedBrain({
+                input: prompt,
+                systemInstruction:
+                  '你是 Lemon 局域网多机集群中的独立计算个体。你只专注于本隔离沙箱内的子任务，输出结构化交付物，若收到上游跨机结果则精准承接整合。',
+                thinkingLevel: 'low',
+              });
+              st.output = brainRes.text || '已完成独立计算交付。';
               st.status = 'completed';
             }
           } catch (err) {
@@ -1917,7 +2224,6 @@ export async function startLemonServer(options: LemonServerOptions = {}) {
         st.durationMs = 0;
       }
 
-      const ai = getAiClient();
       let waitingForRealLanWorker = false;
 
       for (const wave of dag.waves) {
@@ -1964,17 +2270,13 @@ export async function startLemonServer(options: LemonServerOptions = {}) {
             ].join('\n\n');
 
             try {
-              const interaction = await runInteractionWithRetry(() =>
-                ai.interactions.create({
-                  model: MODEL,
-                  input: prompt,
-                  system_instruction:
-                    '你是 Lemon 局域网多机集群中的独立计算个体。你只专注于本隔离沙箱内的子任务，输出结构化交付物，若收到上游跨机结果则精准承接整合。',
-                  generation_config: { thinking_level: 'low' },
-                  store: false,
-                })
-              );
-              st.output = interaction.output_text?.trim() || '已完成独立计算交付。';
+              const brainRes = await invokeUnifiedBrain({
+                input: prompt,
+                systemInstruction:
+                  '你是 Lemon 局域网多机集群中的独立计算个体。你只专注于本隔离沙箱内的子任务，输出结构化交付物，若收到上游跨机结果则精准承接整合。',
+                thinkingLevel: 'low',
+              });
+              st.output = brainRes.text || '已完成独立计算交付。';
               st.status = 'completed';
             } catch (err) {
               st.status = 'failed';
@@ -2022,7 +2324,6 @@ export async function startLemonServer(options: LemonServerOptions = {}) {
         return;
       }
 
-      const ai = getAiClient();
       const topology = clusterMachines
         .filter((m) => m.status !== 'offline')
         .map((m) => ({
@@ -2053,24 +2354,15 @@ export async function startLemonServer(options: LemonServerOptions = {}) {
         '严格返回 JSON 对象：{"title":"任务总标题","subtasks":[{"id":"st_1","title":"子任务标题","instruction":"详细指令","requiredCapabilities":["gpu"],"targetMachineId":"...","targetSlotId":"...","dependsOn":[]}]}',
       ].join('\n\n');
 
-      const interaction = await runInteractionWithRetry(() =>
-        ai.interactions.create({
-          model: MODEL,
-          input: prompt,
-          system_instruction:
-            '你是 Lemon 分布式多机算力调度器（由 Blueberry 架构师驱动）。只输出合法 JSON，不要附带 Markdown 代码块之外的多余文字。确保 targetMachineId 和 targetSlotId 来自给定拓扑。',
-          generation_config: { thinking_level: 'low' },
-          store: false,
-        })
-      );
+      const brainRes = await invokeUnifiedBrain({
+        input: prompt,
+        systemInstruction:
+          '你是 Lemon 分布式多机算力调度器（由 Blueberry 架构师驱动）。只输出合法 JSON，不要附带 Markdown 代码块之外的多余文字。确保 targetMachineId 和 targetSlotId 来自给定拓扑。',
+        thinkingLevel: 'low',
+        jsonMode: true,
+      });
 
-      const raw = interaction.output_text || '';
-      const jsonMatch = raw.match(/\{[\s\S]*\}/);
-      if (!jsonMatch) {
-        res.status(502).json({ error: '智能编排结果解析失败，请稍后重试。' });
-        return;
-      }
-      const parsed = JSON.parse(jsonMatch[0]) as {
+      const parsed = extractJsonObject<{
         title?: string;
         subtasks?: Array<{
           id?: string;
@@ -2081,7 +2373,11 @@ export async function startLemonServer(options: LemonServerOptions = {}) {
           targetSlotId?: string;
           dependsOn?: string[];
         }>;
-      };
+      }>(brainRes.text);
+      if (!parsed) {
+        res.status(502).json({ error: '智能编排结果解析失败，请稍后重试。' });
+        return;
+      }
 
       const validSubtasks = (parsed.subtasks || []).slice(0, 6).map((st, idx) => {
         const machine = clusterMachines.find((m) => m.id === st.targetMachineId);

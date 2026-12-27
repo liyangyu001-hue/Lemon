@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import { Box, FolderOpen, Layers, RotateCcw, Sparkles, Users } from 'lucide-react';
+import { Box, FolderOpen, Layers, RotateCcw, Sparkles, Users, Volume2, VolumeX } from 'lucide-react';
 import { AgentAvatar } from './AgentAvatar';
 import type { AgentConfig, AgentSpaceSummary, CompanyTask, CoworkMode } from '../types';
 
@@ -224,6 +224,7 @@ export function VisualOfficeStage({
   const [theme, setTheme] = useState<StudioTheme>('warm');
   const [layoutMode, setLayoutMode] = useState<StudioLayoutMode>('live');
   const [selectedAgentId, setSelectedAgentId] = useState<string>(agents[0]?.id || '');
+  const [quietMode, setQuietMode] = useState(false);
   const [webglError, setWebglError] = useState(false);
 
   const resetCamRef = useRef<(() => void) | null>(null);
@@ -383,6 +384,51 @@ export function VisualOfficeStage({
     addPottedPlant(propsGroup, 5.8, -4.4);
     addPottedPlant(propsGroup, -6.1, 3.6);
     addPottedPlant(propsGroup, 6.1, 3.6);
+
+    // Studio back wall + crisp Pixel-Art Lemon Emblem (same asset as top bar)
+    const wallMat = new THREE.MeshStandardMaterial({
+      color: cfg.wall,
+      roughness: 0.9,
+      metalness: 0.02,
+    });
+    const backWall = new THREE.Mesh(new THREE.BoxGeometry(8.2, 3.2, 0.18), wallMat);
+    backWall.position.set(0, 1.6, -6.3);
+    backWall.receiveShadow = true;
+    propsGroup.add(backWall);
+
+    const frameMat = new THREE.MeshStandardMaterial({
+      color: theme === 'cyber' ? 0x334155 : 0xd6c7b2,
+      roughness: 0.5,
+    });
+    const emblemFrame = new THREE.Mesh(new THREE.BoxGeometry(2.15, 2.15, 0.08), frameMat);
+    emblemFrame.position.set(0, 1.85, -6.17);
+    propsGroup.add(emblemFrame);
+
+    const emblemLoader = new THREE.TextureLoader();
+    const emblemMat = new THREE.MeshBasicMaterial({
+      color: 0xfef3c7,
+      transparent: true,
+    });
+    const emblemPlane = new THREE.Mesh(new THREE.PlaneGeometry(1.85, 1.85), emblemMat);
+    emblemPlane.position.set(0, 1.85, -6.11);
+    propsGroup.add(emblemPlane);
+    emblemLoader.load(
+      '/pwa-192x192.png',
+      (tex) => {
+        tex.colorSpace = THREE.SRGBColorSpace;
+        tex.magFilter = THREE.NearestFilter;
+        tex.minFilter = THREE.NearestFilter;
+        tex.needsUpdate = true;
+        emblemMat.color.setHex(0xffffff);
+        emblemMat.map = tex;
+        emblemMat.needsUpdate = true;
+      },
+      undefined,
+      () => {
+        // Leave warm backing panel quietly
+      }
+    );
+
     scene.add(propsGroup);
 
     // Central Collaboration Roundtable
@@ -663,22 +709,26 @@ export function VisualOfficeStage({
           entry.group.position.x = THREE.MathUtils.lerp(entry.group.position.x, target.x, 0.08);
           entry.group.position.z = THREE.MathUtils.lerp(entry.group.position.z, target.z, 0.08);
         }
-        const isSpeaking = s.coworkRunning && (s.activeSpeakerAgentId === id || s.activeCoworkAgentIds.includes(id));
+        const isFocusedSpeaker = s.coworkRunning && s.activeSpeakerAgentId === id;
+        const isInActiveMeeting = s.coworkRunning && !s.activeSpeakerAgentId && s.activeCoworkAgentIds.includes(id);
+        const isSpeaking = isFocusedSpeaker || isInActiveMeeting;
         const isSelected = s.selectedAgentId === id;
-        const bobAmp = isSpeaking ? 0.09 : 0.035;
-        entry.group.position.y = Math.abs(Math.sin(t * (isSpeaking ? 4.2 : 2.1) + entry.baseOffset)) * bobAmp;
+        const bobAmp = isFocusedSpeaker ? 0.1 : isInActiveMeeting ? 0.065 : 0.03;
+        entry.group.position.y = Math.abs(Math.sin(t * (isFocusedSpeaker ? 4.5 : 2.1) + entry.baseOffset)) * bobAmp;
 
         // Billboard avatar disc toward camera
         const disc = entry.group.children[1];
         if (disc) disc.lookAt(camera.position);
 
-        // Halo pulse for speaking / selected
-        entry.haloMat.opacity = isSpeaking
-          ? 0.55 + Math.sin(t * 6) * 0.25
+        // Focused single-speaker halo (reduces visual noise per Council Audit #2)
+        entry.haloMat.opacity = isFocusedSpeaker
+          ? 0.72 + Math.sin(t * 6) * 0.2
+          : isInActiveMeeting
+          ? 0.42
           : isSelected
-          ? 0.65
-          : 0.2;
-        const haloScale = isSpeaking ? 1.12 + Math.sin(t * 6) * 0.08 : isSelected ? 1.18 : 1.0;
+          ? 0.6
+          : 0.12;
+        const haloScale = isFocusedSpeaker ? 1.18 + Math.sin(t * 6) * 0.08 : isSelected ? 1.16 : 1.0;
         entry.halo.scale.set(haloScale, haloScale, 1);
       });
 
@@ -766,6 +816,21 @@ export function VisualOfficeStage({
 
           <button
             type="button"
+            aria-label={quietMode ? '开启发言气泡' : '切换静默模式'}
+            title={quietMode ? '开启实时发言气泡' : '静默模式：隐藏发言气泡'}
+            onClick={() => setQuietMode((prev) => !prev)}
+            className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-lg border transition-colors ${
+              quietMode
+                ? 'bg-slate-900 text-white border-slate-900'
+                : 'bg-[#F8FAFC] text-slate-600 border-slate-200 hover:text-slate-900'
+            }`}
+          >
+            {quietMode ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
+            {quietMode ? '静默中' : '气泡开'}
+          </button>
+
+          <button
+            type="button"
             aria-label="重置 3D 视角"
             onClick={() => resetCamRef.current?.()}
             className="p-1.5 text-slate-500 hover:text-slate-900 bg-[#F8FAFC] border border-slate-200 rounded-lg"
@@ -802,6 +867,27 @@ export function VisualOfficeStage({
               : `${activeCoworkAgentIds.length} 位成员在圆桌席 · ${Math.max(0, agents.length - activeCoworkAgentIds.length)} 位独立工位`}
           </span>
         </div>
+
+        {/* Focused Single-Speaker Live Speech Bubble (hidden in quietMode per Audit #2) */}
+        {!quietMode && (() => {
+          const speakerId = activeSpeakerAgentId || (coworkRunning ? activeCoworkAgentIds[0] : undefined);
+          const speaker = speakerId ? agents.find((a) => a.id === speakerId) : undefined;
+          const bubbleText = speaker ? latestSnippetsByAgent[speaker.id] : undefined;
+          if (!speaker || !bubbleText) return null;
+          return (
+            <div className="hidden sm:flex absolute top-3 right-3 max-w-xs items-start gap-2 px-3 py-2 rounded-xl bg-white/95 backdrop-blur-md border border-blue-200 shadow-sm">
+              <AgentAvatar src={speaker.avatar} name={speaker.name} size="sm" />
+              <div className="min-w-0">
+                <p className="text-[10px] font-semibold text-blue-700 truncate">
+                  {speaker.name} · 正在发言
+                </p>
+                <p className="text-[11px] text-slate-700 line-clamp-2 leading-snug mt-0.5">
+                  {bubbleText}
+                </p>
+              </div>
+            </div>
+          );
+        })()}
 
         {/* Bottom Selected Agent HUD */}
         {selectedAgent && (

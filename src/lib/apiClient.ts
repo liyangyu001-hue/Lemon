@@ -84,12 +84,101 @@ async function postJson<T>(url: string, body: unknown): Promise<T> {
   return data;
 }
 
+export interface AiBrainStatus {
+  ready: boolean;
+  activeProviderId: string | null;
+  activeProviderName: string;
+  activeModel: string;
+  configuredCount: number;
+  configuredProviders: string[];
+}
+
+export async function fetchAiStatus(): Promise<AiBrainStatus> {
+  const res = await fetch('/api/ai/status');
+  const data = (await res.json().catch(() => ({}))) as AiBrainStatus & { error?: string };
+  if (!res.ok) {
+    throw new Error(data.error || `获取 AI 状态失败（HTTP ${res.status}）`);
+  }
+  return data;
+}
+
 export async function sendMuseChat(params: {
   message: string;
   history: Array<{ role: 'user' | 'assistant'; content: string }>;
   context: WorkspaceContextPayload;
-}): Promise<{ reply: string }> {
+  targetAgentId?: string;
+  targetAgent?: { name?: string; role?: string; department?: string; systemPrompt?: string };
+}): Promise<{ reply: string; usedProviderId?: string; usedProvider?: string; usedModel?: string }> {
   return postJson('/api/ai/chat', params);
+}
+
+export interface StreamChatEvent {
+  type: 'meta' | 'delta' | 'done' | 'error';
+  text?: string;
+  providerId?: string;
+  provider?: string;
+  model?: string;
+  error?: string;
+}
+
+export async function streamMuseChat(
+  params: {
+    message: string;
+    history: Array<{ role: 'user' | 'assistant'; content: string }>;
+    context: WorkspaceContextPayload;
+    targetAgentId?: string;
+    targetAgent?: { name?: string; role?: string; department?: string; systemPrompt?: string };
+  },
+  onEvent: (evt: StreamChatEvent) => void,
+  signal?: AbortSignal
+): Promise<{ fullText: string; provider?: string; model?: string }> {
+  const res = await fetch('/api/ai/chat/stream', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+    signal,
+  });
+  if (!res.ok || !res.body) {
+    const errData = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(errData.error || `流式对话失败（HTTP ${res.status}）`);
+  }
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder('utf-8');
+  let buffer = '';
+  let fullText = '';
+  let provider: string | undefined;
+  let model: string | undefined;
+
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const lines = buffer.split(/\r?\n/);
+    buffer = lines.pop() || '';
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (!line.startsWith('data:')) continue;
+      const jsonStr = line.slice(5).trim();
+      if (!jsonStr) continue;
+      try {
+        const evt = JSON.parse(jsonStr) as StreamChatEvent;
+        if (evt.provider) provider = evt.provider;
+        if (evt.model) model = evt.model;
+        if (evt.type === 'delta' && evt.text) {
+          fullText += evt.text;
+        }
+        onEvent(evt);
+        if (evt.type === 'error') {
+          throw new Error(evt.error || '流式对话发生错误');
+        }
+      } catch (e) {
+        if (e instanceof Error && e.message && !e.message.includes('JSON')) {
+          throw e;
+        }
+      }
+    }
+  }
+  return { fullText, provider, model };
 }
 
 export async function runNoteAssist(params: {
@@ -171,6 +260,8 @@ export async function runCoworkTurn(params: {
 }): Promise<{
   turns: Array<{ agentId: string; senderName: string; senderRole: string; content: string }>;
   summary: string;
+  usedProvider?: string;
+  usedModel?: string;
 }> {
   return postJson('/api/ai/cowork-turn', params);
 }

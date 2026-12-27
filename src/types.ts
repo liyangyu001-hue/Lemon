@@ -1,4 +1,14 @@
-export type WorkspaceTab = 'chat' | 'notes' | 'schedule' | 'company' | 'collab' | 'cluster';
+export type WorkspaceTab = 'chat' | 'notes' | 'schedule' | 'company' | 'collab' | 'explore' | 'cluster';
+
+export type FruitSpecies =
+  | 'lemon'
+  | 'peach'
+  | 'blueberry'
+  | 'avocado'
+  | 'strawberry'
+  | 'orange'
+  | 'watermelon'
+  | 'mango';
 
 export type PriorityLevel = 'low' | 'medium' | 'high';
 export type AgentStatus = 'active' | 'idle' | 'paused';
@@ -209,6 +219,7 @@ export interface AgentConfig {
   monthlyBudget: number;
   status: AgentStatus;
   modelArchetype?: AgentModelArchetype;
+  fruitSpecies?: FruitSpecies;
   accentColor?: string;
   thinkingStyle?: AgentThinkingStyle;
   personality?: AgentPersonality;
@@ -257,6 +268,7 @@ export interface Workflow {
 
 export interface CoworkMessage {
   id: string;
+  turnId?: string;
   senderType: 'user' | 'agent' | 'synthesis';
   agentId: string;
   senderName: string;

@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import {
   Building2,
   Calendar,
   Cloud,
+  Coins,
   Cpu,
   FileText,
   GitBranch,
@@ -16,15 +17,40 @@ import {
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { SettingsModal } from './components/SettingsModal';
 import { CommandPalette } from './components/CommandPalette';
-import { StudioTourModal } from './components/StudioTourModal';
 import { ChatHubView } from './components/ChatHubView';
-import { NotesView } from './components/NotesView';
-import { ScheduleView } from './components/ScheduleView';
-import { CompanyView } from './components/CompanyView';
-import { CollabWorkflowView } from './components/CollabWorkflowView';
-import { ClusterView } from './components/ClusterView';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
+
+const NotesView = lazy(() =>
+  import('./components/NotesView').then((m) => ({ default: m.NotesView }))
+);
+const ScheduleView = lazy(() =>
+  import('./components/ScheduleView').then((m) => ({ default: m.ScheduleView }))
+);
+const CompanyView = lazy(() =>
+  import('./components/CompanyView').then((m) => ({ default: m.CompanyView }))
+);
+const CollabWorkflowView = lazy(() =>
+  import('./components/CollabWorkflowView').then((m) => ({ default: m.CollabWorkflowView }))
+);
+const ExploreEarnView = lazy(() =>
+  import('./components/ExploreEarnView').then((m) => ({ default: m.ExploreEarnView }))
+);
+const ClusterView = lazy(() =>
+  import('./components/ClusterView').then((m) => ({ default: m.ClusterView }))
+);
+const StudioTourModal = lazy(() =>
+  import('./components/StudioTourModal').then((m) => ({ default: m.StudioTourModal }))
+);
+
+function RouteLoadingCard({ label }: { label: string }) {
+  return (
+    <div className="bg-white border border-slate-200 rounded-xl p-10 text-center space-y-2">
+      <div className="w-6 h-6 border-2 border-slate-200 border-t-[#2563EB] rounded-full animate-spin mx-auto" />
+      <p className="text-xs text-slate-500">正在按需加载 {label}…</p>
+    </div>
+  );
+}
 import { useWorkspaceStore } from './lib/workspaceStore';
 import { fetchAiStatus, fetchClusterState, type AiBrainStatus } from './lib/apiClient';
 import type { LanMachine, StudioSceneTemplate, WorkspaceTab } from './types';
@@ -51,6 +77,7 @@ const NAV_ITEMS: Array<{
   { id: 'schedule', label: '日程管理', shortLabel: '日程', icon: Calendar },
   { id: 'company', label: 'AI 公司', shortLabel: '公司', icon: Building2 },
   { id: 'collab', label: '结伴与工作流', shortLabel: '协作', icon: GitBranch },
+  { id: 'explore', label: '自主探索与接单', shortLabel: '赚钱', icon: Coins },
   { id: 'cluster', label: '局域网集群', shortLabel: '集群', icon: Cpu },
 ];
 
@@ -509,80 +536,101 @@ function WorkspaceApp() {
           )}
 
           {activeTab === 'notes' && (
-            <NotesView
-              notes={store.notes}
-              agents={store.agents}
-              onCreateNote={store.createNote}
-              onUpdateNote={store.updateNote}
-              onDeleteNote={store.deleteNote}
-              onCreateTask={store.createTask}
-              onCreateEvent={store.createEvent}
-            />
+            <Suspense fallback={<RouteLoadingCard label="知识笔记" />}>
+              <NotesView
+                notes={store.notes}
+                agents={store.agents}
+                onCreateNote={store.createNote}
+                onUpdateNote={store.updateNote}
+                onDeleteNote={store.deleteNote}
+                onCreateTask={store.createTask}
+                onCreateEvent={store.createEvent}
+              />
+            </Suspense>
           )}
 
           {activeTab === 'schedule' && (
-            <ScheduleView
-              events={store.events}
-              agents={store.agents}
-              tasks={store.tasks}
-              onCreateEvent={store.createEvent}
-              onToggleEvent={store.toggleEventCompleted}
-              onDeleteEvent={store.deleteEvent}
-            />
+            <Suspense fallback={<RouteLoadingCard label="日程管理" />}>
+              <ScheduleView
+                events={store.events}
+                agents={store.agents}
+                tasks={store.tasks}
+                onCreateEvent={store.createEvent}
+                onToggleEvent={store.toggleEventCompleted}
+                onDeleteEvent={store.deleteEvent}
+              />
+            </Suspense>
           )}
 
           {activeTab === 'company' && (
-            <CompanyView
-              profile={store.profile}
-              agents={store.agents}
-              tasks={store.tasks}
-              onUpdateProfile={store.updateCompanyProfile}
-              onCreateAgent={store.createAgent}
-              onUpdateAgent={store.updateAgent}
-              onDeleteAgent={store.deleteAgent}
-              onCreateTask={store.createTask}
-              onUpdateTask={store.updateTask}
-              onDeleteTask={store.deleteTask}
-              onSaveDeliverableToNote={store.createNote}
-              initialSubTab={companySubTab}
-              focusedAgentId={focusedAgentId}
-              onConsumeFocus={() => {
-                setCompanySubTab(undefined);
-                setFocusedAgentId(null);
-              }}
-            />
+            <Suspense fallback={<RouteLoadingCard label="AI 公司" />}>
+              <CompanyView
+                profile={store.profile}
+                agents={store.agents}
+                tasks={store.tasks}
+                onUpdateProfile={store.updateCompanyProfile}
+                onCreateAgent={store.createAgent}
+                onUpdateAgent={store.updateAgent}
+                onDeleteAgent={store.deleteAgent}
+                onCreateTask={store.createTask}
+                onUpdateTask={store.updateTask}
+                onDeleteTask={store.deleteTask}
+                onSaveDeliverableToNote={store.createNote}
+                initialSubTab={companySubTab}
+                focusedAgentId={focusedAgentId}
+                onConsumeFocus={() => {
+                  setCompanySubTab(undefined);
+                  setFocusedAgentId(null);
+                }}
+              />
+            </Suspense>
           )}
 
           {activeTab === 'collab' && (
-            <CollabWorkflowView
-              profile={store.profile}
-              notes={store.notes}
-              events={store.events}
-              agents={store.agents}
-              tasks={store.tasks}
-              workflows={store.workflows}
-              coworkSessions={store.coworkSessions}
-              connectors={store.connectors}
-              onCreateCowork={store.createCoworkSession}
-              onUpdateCowork={store.updateCoworkSession}
-              onCreateWorkflow={store.createWorkflow}
-              onUpdateWorkflow={store.updateWorkflow}
-              onDeleteWorkflow={store.deleteWorkflow}
-              onSaveAsNote={store.createNote}
-              onCreateConnector={store.createConnector}
-              onUpdateConnector={store.updateConnector}
-              onDeleteConnector={store.deleteConnector}
-              onOpenAgentSpace={handleOpenAgentSpace}
-              initialSceneTemplate={tourScenePreset}
-              initialCoworkPrompt={tourPromptPreset}
-              onConsumeTourPreset={() => {
-                setTourScenePreset(undefined);
-                setTourPromptPreset(undefined);
-              }}
-            />
+            <Suspense fallback={<RouteLoadingCard label="3D 协作工作室" />}>
+              <CollabWorkflowView
+                profile={store.profile}
+                notes={store.notes}
+                events={store.events}
+                agents={store.agents}
+                tasks={store.tasks}
+                workflows={store.workflows}
+                coworkSessions={store.coworkSessions}
+                connectors={store.connectors}
+                onCreateCowork={store.createCoworkSession}
+                onUpdateCowork={store.updateCoworkSession}
+                onCreateWorkflow={store.createWorkflow}
+                onUpdateWorkflow={store.updateWorkflow}
+                onDeleteWorkflow={store.deleteWorkflow}
+                onSaveAsNote={store.createNote}
+                onCreateConnector={store.createConnector}
+                onUpdateConnector={store.updateConnector}
+                onDeleteConnector={store.deleteConnector}
+                onOpenAgentSpace={handleOpenAgentSpace}
+                onDirectChatAgent={(name) => handleStartChatDraft(`@${name} `)}
+                initialSceneTemplate={tourScenePreset}
+                initialCoworkPrompt={tourPromptPreset}
+                onConsumeTourPreset={() => {
+                  setTourScenePreset(undefined);
+                  setTourPromptPreset(undefined);
+                }}
+              />
+            </Suspense>
           )}
+
+          {activeTab === 'explore' && (
+            <Suspense fallback={<RouteLoadingCard label="自主探索与接单中心" />}>
+              <ExploreEarnView
+                agents={store.agents}
+                onDirectChatAgent={(name) => handleStartChatDraft(`@${name} `)}
+              />
+            </Suspense>
+          )}
+
           {activeTab === 'cluster' && (
-            <ClusterView agents={store.agents} onSaveAsNote={store.createNote} />
+            <Suspense fallback={<RouteLoadingCard label="局域网集群" />}>
+              <ClusterView agents={store.agents} onSaveAsNote={store.createNote} />
+            </Suspense>
           )}
         </main>
 
@@ -591,7 +639,7 @@ function WorkspaceApp() {
           aria-label="移动端底部导航"
           className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 pb-safe"
         >
-          <div className="grid grid-cols-6 h-16">
+          <div className="grid grid-cols-7 h-16">
             {NAV_ITEMS.map((item) => {
               const Icon = item.icon;
               const active = activeTab === item.id;
@@ -630,17 +678,21 @@ function WorkspaceApp() {
         onStartChatDraft={handleStartChatDraft}
         onOpenAgentSpace={handleOpenAgentSpace}
       />
-      <StudioTourModal
-        open={tourOpen}
-        onClose={handleCloseTour}
-        profile={store.profile}
-        agents={store.agents}
-        brainStatus={brainStatus}
-        onOpenSettings={() => setSettingsOpen(true)}
-        onUpdateProfile={store.updateCompanyProfile}
-        onCreateAgent={store.createAgent}
-        onLaunchStudio={handleLaunchStudioFromTour}
-      />
+      {tourOpen && (
+        <Suspense fallback={null}>
+          <StudioTourModal
+            open={tourOpen}
+            onClose={handleCloseTour}
+            profile={store.profile}
+            agents={store.agents}
+            brainStatus={brainStatus}
+            onOpenSettings={() => setSettingsOpen(true)}
+            onUpdateProfile={store.updateCompanyProfile}
+            onCreateAgent={store.createAgent}
+            onLaunchStudio={handleLaunchStudioFromTour}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

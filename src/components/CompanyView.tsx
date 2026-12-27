@@ -29,12 +29,15 @@ import {
   AGENT_MODEL_ARCHETYPES,
   AGENT_PERSONALITIES,
   AGENT_THINKING_STYLES,
+  FRUIT_SPECIES_META,
+  FRUIT_SPECIES_ORDER,
   getModelArchetypeMeta,
   getPersonalityMeta,
   getThinkingStyleMeta,
   resolveAgentArchetype,
   resolveAgentPersonality,
   resolveAgentThinkingStyle,
+  resolveFruitSpecies,
 } from '../utils/studio3dLogic';
 import {
   buildOrgTree,
@@ -51,6 +54,7 @@ import type {
   AgentStatus,
   AgentThinkingStyle,
   CompanyTask,
+  FruitSpecies,
   Note,
   PriorityLevel,
   TaskStatus,
@@ -170,7 +174,8 @@ export function CompanyView({
   const [agentHeartbeat, setAgentHeartbeat] = useState('每 4 小时巡检');
   const [agentBudget, setAgentBudget] = useState('600');
   const [agentPrompt, setAgentPrompt] = useState('');
-  const [agentArchetype, setAgentArchetype] = useState<AgentModelArchetype>('cyber_bot');
+  const [agentArchetype, setAgentArchetype] = useState<AgentModelArchetype>('fruit_mascot');
+  const [agentFruit, setAgentFruit] = useState<FruitSpecies>('mango');
   const [agentPersonality, setAgentPersonality] = useState<AgentPersonality>('clever_slacker');
   const [agentPersonalityNote, setAgentPersonalityNote] = useState('');
   const [agentThinking, setAgentThinking] = useState<AgentThinkingStyle>('creative_spark');
@@ -257,6 +262,7 @@ export function CompanyView({
       monthlyBudget: parsedBudget,
       status: 'active',
       modelArchetype: agentArchetype,
+      fruitSpecies: agentFruit,
       personality: agentPersonality,
       personalityNote: agentPersonalityNote.trim() || undefined,
       thinkingStyle: agentThinking,
@@ -317,6 +323,7 @@ export function CompanyView({
       monthlyBudget: source.monthlyBudget,
       status: 'active',
       modelArchetype: source.modelArchetype,
+      fruitSpecies: source.fruitSpecies,
       accentColor: source.accentColor,
       thinkingStyle: source.thinkingStyle,
       personality: source.personality,
@@ -450,7 +457,7 @@ export function CompanyView({
         <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-col gap-3">
           <div className="flex flex-col md:flex-row md:items-start justify-between gap-3">
             <div className="flex items-start gap-3.5 min-w-0">
-              <AgentAvatar src={agent.avatar} name={agent.name} size="lg" />
+              <AgentAvatar src={agent.avatar} name={agent.name} fruitSpecies={agent.fruitSpecies} size="lg" />
               <div className="min-w-0 space-y-1">
                 <div className="flex flex-wrap items-center gap-1.5">
                   <h4 className="text-sm font-semibold text-slate-900">{agent.name}</h4>
@@ -537,6 +544,23 @@ export function CompanyView({
               {AGENT_PERSONALITIES.map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.emoji} {p.label}（{p.badge}）
+                </option>
+              ))}
+            </select>
+
+            <select
+              aria-label={`调整 ${agent.name} 像素水果品种`}
+              value={agent.fruitSpecies || resolveFruitSpecies(agent, depth)}
+              onChange={(e) => {
+                const nextFruit = e.target.value as FruitSpecies;
+                void onUpdateAgent(agent.id, { fruitSpecies: nextFruit });
+                flashToast(`${agent.name} 已切换为 ${FRUIT_SPECIES_META[nextFruit].emoji} ${FRUIT_SPECIES_META[nextFruit].label}`);
+              }}
+              className="min-h-[32px] px-2 py-1 text-[11px] bg-amber-50 border border-amber-200 rounded-lg text-amber-900"
+            >
+              {FRUIT_SPECIES_ORDER.map((fid) => (
+                <option key={fid} value={fid}>
+                  {FRUIT_SPECIES_META[fid].emoji} {FRUIT_SPECIES_META[fid].label}
                 </option>
               ))}
             </select>
@@ -966,8 +990,25 @@ export function CompanyView({
                   </select>
                 </div>
                 <div>
+                  <label htmlFor="agent-fruit" className="block text-xs font-medium text-slate-600 mb-1">
+                    像素水果品种（8 种可选）
+                  </label>
+                  <select
+                    id="agent-fruit"
+                    value={agentFruit}
+                    onChange={(e) => setAgentFruit(e.target.value as FruitSpecies)}
+                    className="w-full min-h-[40px] px-3 py-2 text-sm bg-[#F8FAFC] border border-slate-200 rounded-lg"
+                  >
+                    {FRUIT_SPECIES_ORDER.map((fid) => (
+                      <option key={fid} value={fid}>
+                        {FRUIT_SPECIES_META[fid].emoji} {FRUIT_SPECIES_META[fid].label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
                   <label htmlFor="agent-archetype" className="block text-xs font-medium text-slate-600 mb-1">
-                    3D 独立角色模型
+                    3D 配饰造型
                   </label>
                   <select
                     id="agent-archetype"

@@ -23,7 +23,9 @@
 - **知识笔记与日程管理**：Markdown 笔记库 + AI 结构化整理、行动项提取；时间轴日程 + 冲突自动检测。
 - **AI 虚拟公司 & 蜂巢多模型绑定（Model Hive）**：按汇报树管理水果战队，每位智能体可单独绑定不同的服务端大模型通道（Gemini、DeepSeek、OpenAI、OpenRouter 或本地局域网 Ollama）。
 - **智能体专属空间（Independent Spaces）**：每位智能体拥有物理隔离的本地工作空间 `data/agent-workspaces/<agentId>/`，独立保管专属长期记忆（偏好/事实/决策/避坑）、专属技能 SOP（支持一键启停）与专属文件柜（`.md`/`.txt`/`.json`）。执行任务或圆桌协作时自动注入置顶记忆与已启用技能。
-- **3D 可视化协作工作室（Three.js · v1.2.0 精装等轴测）**：内置零第三方素材依赖的 **Spline/Blender 级 L 型剖面 3D 工作室**（`RoomEnvironment` PBR 反射、倒角建筑家具、程序化橡木/赛博/花园/美术馆/像素地板纹理、落地采光窗、书柜、沙发休闲区与咖啡吧台），提供 **5 套主题场景** 与 **5 种 Q 版潮玩角色模型**，支持 6 种鲜活性格、动态表情与 3D 摸鱼咖啡杯/思考气泡动作，并使用清晰不遮挡的屏幕空间 DOM 标签。
+- **3D 可视化协作工作室（Three.js · v1.3.0 精装等轴测 & 按需拆包）**：内置零第三方素材依赖的 **Spline/Blender 级 L 型剖面 3D 工作室**，提供 **5 套主题场景**、**8 种 3D 分层体素像素水果**（柠檬/水蜜桃/蓝莓/牛油果/草莓/甜橙/西瓜/芒果）、摸鱼角色自动逛沙发/咖啡吧台、PNG 快照、移动端轻量降级视图及屏幕空间 DOM 标签。
+- **自主探索与接单中心（Explore & Earn）**：吸取 Muse / OpenClaw+Moltbook / Manus 经验教训，实时扫描 GitHub 公开悬赏 / HN / RSS，内置 Prompt 注入体检、SSRF 拦截、ROI vs Token 止损、人类把关报价+代码骨架草案、水果赛博广场（Lemon Plaza）与「一键沉淀技能」。
+- **战队战报卡片资产库**：群聊一键生成可收藏战报卡片（附 3D 缩略图、逐字一致 `.md` 导出、`/share/report/:id` 只读分享页、继续追问与复用战队），持久化于 `data/battle-reports.json`。
 - **结伴办公 & 自动化工作流 & 服务网关**：多角色实时流式群聊 (`POST /api/ai/cowork-stream`)、SOP 流水线、贡献统计看板，以及对接自建 Go/Node 服务器和 Webhook 的安全中继层。
 - **1 个 API Key 共享池与新手动画引导**：单个 Key 可无限多开/克隆不同性格与思考方式的角色，内置 Google AI Studio 风格 5 步互动引导动画。
 - **更新日志与运维手册**：详见 [CHANGELOG.md](./CHANGELOG.md) 与 [docs/CLUSTER_ROLLBACK_RUNBOOK.md](./docs/CLUSTER_ROLLBACK_RUNBOOK.md)。

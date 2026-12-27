@@ -4,9 +4,11 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import {
   Box,
+  Camera,
   FolderOpen,
   Layers,
   Maximize2,
+  MessageCircle,
   Minimize2,
   Play,
   RotateCcw,
@@ -74,6 +76,8 @@ interface VisualOfficeStageProps {
   spaceSummaries: Record<string, AgentSpaceSummary>;
   onOpenAgentSpace: (agentId: string) => void;
   onToggleParticipant?: (agentId: string) => void;
+  onDirectChatAgent?: (agentName: string) => void;
+  onCaptureSnapshot?: (dataUrl: string) => void;
 }
 
 const FALLBACK_COLORS = [0xf59e0b, 0xfb7185, 0x3b82f6, 0x10b981, 0x8b5cf6, 0x14b8a6, 0xf97316, 0x6366f1];
@@ -125,10 +129,13 @@ export function VisualOfficeStage({
   spaceSummaries,
   onOpenAgentSpace,
   onToggleParticipant,
+  onDirectChatAgent,
+  onCaptureSnapshot,
 }: VisualOfficeStageProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const labelRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const badgeTextRefs = useRef<Record<string, HTMLSpanElement | null>>({});
+  const canvasElRef = useRef<HTMLCanvasElement | null>(null);
   const [localScene, setLocalScene] = useState<StudioSceneTemplate>('warm');
   const sceneTemplate = controlledScene ?? localScene;
   const setSceneTemplate = (next: StudioSceneTemplate) => {
@@ -142,6 +149,35 @@ export function VisualOfficeStage({
   const [demoActions, setDemoActions] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [webglError, setWebglError] = useState(false);
+  const [isMobile, setIsMobile] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.matchMedia('(max-width: 639px)').matches : false
+  );
+  const [forceMobile3d, setForceMobile3d] = useState(false);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const mq = window.matchMedia('(max-width: 639px)');
+    const handler = (e: MediaQueryListEvent) => setIsMobile(e.matches);
+    mq.addEventListener('change', handler);
+    return () => mq.removeEventListener('change', handler);
+  }, []);
+
+  const showLightweightMobile = isMobile && !forceMobile3d;
+
+  const handleSnapshot = () => {
+    const canvas = canvasElRef.current;
+    if (!canvas) return;
+    try {
+      const dataUrl = canvas.toDataURL('image/png');
+      onCaptureSnapshot?.(dataUrl);
+      const a = document.createElement('a');
+      a.href = dataUrl;
+      a.download = `lemon-studio-${sceneTemplate}.png`;
+      a.click();
+    } catch {
+      // ignore tainted/unavailable canvas
+    }
+  };
 
   const resetCamRef = useRef<(() => void) | null>(null);
   const targetsRef = useRef<Record<string, { pos: THREE.Vector3; inMeeting: boolean }>>({});
@@ -182,31 +218,40 @@ export function VisualOfficeStage({
 
   useEffect(() => {
     const nextTargets: Record<string, { pos: THREE.Vector3; inMeeting: boolean }> = {};
-    agents.forEach((a) => {
+    let chillIdx = 0;
+    const chillSpots = [
+      new THREE.Vector3(-2.75, 0, 3.65), // Cozy lounge sofa
+      new THREE.Vector3(3.95, 0, -4.55), // Espresso coffee bar
+    ];
+    agents.forEach((a, idx) => {
       const inMeeting =
         layoutMode === 'meeting' ||
         (layoutMode === 'live' && activeCoworkAgentIds.includes(a.id));
+      const personality = resolveAgentPersonality(a, idx);
+      const isSlacker = personality === 'lazy_slacker' || personality === 'clever_slacker';
       const p = inMeeting ? positions.seats[a.id] : positions.desks[a.id];
-      if (p) {
-        if (inMeeting) {
-          nextTargets[a.id] = { pos: new THREE.Vector3(p.x, 0, p.z), inMeeting: true };
-        } else {
-          // Sit/stand at workstation desk facing inward chair area without clipping backrest
-          nextTargets[a.id] = {
-            pos: new THREE.Vector3(
-              p.x - Math.cos(p.angle) * 0.44,
-              0,
-              p.z - Math.sin(p.angle) * 0.44
-            ),
-            inMeeting: false,
-          };
-        }
+      if (inMeeting && p) {
+        nextTargets[a.id] = { pos: new THREE.Vector3(p.x, 0, p.z), inMeeting: true };
+      } else if (layoutMode === 'live' && !inMeeting && isSlacker && chillIdx < chillSpots.length) {
+        // Slackers stroll over to the sofa lounge or coffee bar with their 3D mug!
+        nextTargets[a.id] = { pos: chillSpots[chillIdx].clone(), inMeeting: false };
+        chillIdx += 1;
+      } else if (p) {
+        nextTargets[a.id] = {
+          pos: new THREE.Vector3(
+            p.x - Math.cos(p.angle) * 0.44,
+            0,
+            p.z - Math.sin(p.angle) * 0.44
+          ),
+          inMeeting: false,
+        };
       }
     });
     targetsRef.current = nextTargets;
   }, [agents, activeCoworkAgentIds, layoutMode, positions]);
 
   useEffect(() => {
+    if (showLightweightMobile) return;
     const container = mountRef.current;
     if (!container) return;
 
@@ -215,7 +260,13 @@ export function VisualOfficeStage({
 
     let renderer: THREE.WebGLRenderer;
     try {
-      renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' });
+      renderer = new THREE.WebGLRenderer({
+        antialias: true,
+        alpha: true,
+        preserveDrawingBuffer: true,
+        powerPreference: 'high-performance',
+      });
+      canvasElRef.current = renderer.domElement;
     } catch {
       setWebglError(true);
       return;
@@ -604,8 +655,10 @@ export function VisualOfficeStage({
         else if (m) m.dispose();
       });
       renderer.dispose();
+      container.innerHTML = '';
+      canvasElRef.current = null;
     };
-  }, [agents, positions, sceneTemplate]);
+  }, [agents, positions, sceneTemplate, showLightweightMobile]);
 
   const selectedIdx = agents.findIndex((a) => a.id === selectedAgent?.id);
   const selectedLive = selectedAgent ? agentLiveStates[selectedAgent.id] : undefined;
@@ -648,7 +701,7 @@ export function VisualOfficeStage({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+        <div className="flex flex-wrap items-center gap-1.5 min-w-0 max-w-full">
           {/* 5 Scene Templates Switcher */}
           <div className="inline-flex p-0.5 bg-slate-100 rounded-lg text-[11px] overflow-x-auto max-w-full">
             {STUDIO_SCENE_TEMPLATES.map((tpl) => (
@@ -718,6 +771,16 @@ export function VisualOfficeStage({
 
           <button
             type="button"
+            aria-label="拍摄 3D 工作室快照"
+            title="导出 3D 工作室 PNG 快照"
+            onClick={handleSnapshot}
+            className="p-1.5 text-slate-500 hover:text-slate-900 bg-[#F8FAFC] border border-slate-200 rounded-lg"
+          >
+            <Camera className="w-3.5 h-3.5" />
+          </button>
+
+          <button
+            type="button"
             aria-label={expanded ? '收起工作室画幅' : '放大工作室画幅'}
             onClick={() => setExpanded((prev) => !prev)}
             className="p-1.5 text-slate-500 hover:text-slate-900 bg-[#F8FAFC] border border-slate-200 rounded-lg"
@@ -736,8 +799,82 @@ export function VisualOfficeStage({
         </div>
       </div>
 
-      {/* 3D Canvas Stage */}
+      {/* Mobile Portrait Graceful Fruit Squad View (zero overlap, zero horizontal scroll) */}
+      {showLightweightMobile ? (
+        <div key="mobile-fruit-view" className="p-4 space-y-3 bg-[#F8FAFC] overflow-hidden">
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-xs font-medium text-slate-600">
+              移动端已自动切换为轻量水果视图（省电且零重叠）
+            </p>
+            <button
+              type="button"
+              onClick={() => setForceMobile3d(true)}
+              className="px-2.5 py-1 text-[11px] font-medium text-blue-700 bg-blue-50 border border-blue-200 rounded-lg shrink-0"
+            >
+              切换 3D 预览
+            </button>
+          </div>
+          <div className="grid grid-cols-1 gap-2.5">
+            {agents.map((agent, idx) => {
+              const pMeta = getPersonalityMeta(resolveAgentPersonality(agent, idx));
+              const fMeta = FRUIT_SPECIES_META[resolveFruitSpecies(agent, idx)];
+              const live = agentLiveStates[agent.id];
+              const inMeeting = activeCoworkAgentIds.includes(agent.id);
+              return (
+                <div
+                  key={agent.id}
+                  className="p-3 rounded-xl bg-white border border-slate-200 flex items-center gap-3"
+                >
+                  <AgentAvatar src={agent.avatar} name={agent.name} fruitSpecies={agent.fruitSpecies} size="md" />
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-xs font-semibold text-slate-900">
+                        {fMeta.emoji} {agent.name}
+                      </span>
+                      <span className={`text-[10px] px-1.5 py-0.5 rounded border ${pMeta.chipClass}`}>
+                        {pMeta.emoji} {pMeta.label}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-500 truncate">
+                      {live?.currentActivity || `${ACTION_LABELS[pMeta.defaultIdleAction]} · ${inMeeting ? '在群聊席' : '工位待命'}`}
+                    </p>
+                    <div className="flex flex-wrap gap-1.5 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => onOpenAgentSpace(agent.id)}
+                        className="px-2 py-1 text-[10px] font-medium text-white bg-slate-900 rounded-md"
+                      >
+                        专属空间
+                      </button>
+                      {onDirectChatAgent && (
+                        <button
+                          type="button"
+                          onClick={() => onDirectChatAgent(agent.name)}
+                          className="px-2 py-1 text-[10px] font-medium text-blue-700 bg-blue-50 border border-blue-200 rounded-md"
+                        >
+                          @私聊
+                        </button>
+                      )}
+                      {onToggleParticipant && (
+                        <button
+                          type="button"
+                          onClick={() => onToggleParticipant(agent.id)}
+                          className="px-2 py-1 text-[10px] font-medium text-slate-700 bg-slate-100 rounded-md"
+                        >
+                          {inMeeting ? '移出群聊' : '拉入群聊'}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      ) : (
+      /* 3D Canvas Stage */
       <div
+        key="desktop-3d-view"
         className={`relative w-full transition-[height] duration-300 ${
           expanded ? 'h-[600px]' : 'h-[390px] sm:h-[470px]'
         }`}
@@ -905,6 +1042,20 @@ export function VisualOfficeStage({
                   <FolderOpen className="w-3 h-3" />
                   专属空间
                 </button>
+                {onDirectChatAgent && (
+                  <button
+                    type="button"
+                    onClick={() => onDirectChatAgent(selectedAgent.name)}
+                    className={`inline-flex items-center gap-1 px-2 py-1 text-[10px] font-medium rounded-md ${
+                      isDarkScene
+                        ? 'text-sky-200 bg-sky-900/60 hover:bg-sky-800/70'
+                        : 'text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200'
+                    }`}
+                  >
+                    <MessageCircle className="w-3 h-3" />
+                    @私聊
+                  </button>
+                )}
                 {onToggleParticipant && (
                   <button
                     type="button"
@@ -924,6 +1075,7 @@ export function VisualOfficeStage({
           </div>
         )}
       </div>
+      )}
     </div>
   );
 }

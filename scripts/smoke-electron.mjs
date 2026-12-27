@@ -56,9 +56,11 @@ try {
   assert.equal(healthJson.ok, true);
   console.log('SMOKE_HEALTH_OK');
 
-  // 2. Frontend index HTML
+  // 2. Frontend index HTML + strict anti-cache header
   const htmlRes = await fetch(`${base}/`);
   assert.equal(htmlRes.status, 200);
+  const cc = htmlRes.headers.get('cache-control') || '';
+  assert.ok(cc.includes('no-store'), `index.html must include no-store cache-control, got: ${cc}`);
   const html = await htmlRes.text();
   assert.ok(html.includes('<title>Lemon'), 'index.html should contain Lemon title');
   console.log('SMOKE_HTML_OK');
@@ -109,7 +111,7 @@ try {
   const relRes = await fetch(`${base}/api/cluster/releases`);
   assert.equal(relRes.status, 200);
   const relJson = await relRes.json();
-  assert.equal(relJson.masterVersion, '1.2.1');
+  assert.equal(relJson.masterVersion, '1.3.0');
   assert.ok(relJson.summary && typeof relJson.summary.totalReal === 'number');
   assert.equal(typeof relJson.excludedCount, 'number', 'releases API must return auditable excludedCount');
 
@@ -142,6 +144,61 @@ try {
   });
   assert.equal(memDel.status, 200);
   console.log('SMOKE_MEMORY_CRUD_OK');
+
+  // 7. Battle reports vault + read-only share HTML page (XSS escaped)
+  const repCreate = await fetch(`${base}/api/battle-reports`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      id: 'rep_smoke_1',
+      topic: 'Smoke <script>alert(1)</script> 战报',
+      summary: '核心结论 OK',
+      mode: 'debate',
+      sceneTemplate: 'cyber',
+      turns: [{ turnId: 't1', agentId: 'agent_chief', senderName: 'Lemon', senderRole: 'CEO', content: '测试逐字一致', timestamp: new Date().toISOString() }],
+    }),
+  });
+  assert.equal(repCreate.status, 200);
+  const shareRes = await fetch(`${base}/share/report/rep_smoke_1`);
+  assert.equal(shareRes.status, 200);
+  const shareHtml = await shareRes.text();
+  assert.ok(shareHtml.includes('核心结论 OK'));
+  assert.ok(!shareHtml.includes('<script>alert(1)</script>'), 'share page must escape HTML');
+  const repDel = await fetch(`${base}/api/battle-reports/rep_smoke_1`, { method: 'DELETE' });
+  assert.equal(repDel.status, 200);
+  console.log('SMOKE_BATTLE_REPORTS_OK');
+
+  // 8. Opportunities CRUD + SSRF guard on custom RSS scan
+  const ssrfRes = await fetch(`${base}/api/radar/scan`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ source: 'custom_rss', rssUrl: 'http://127.0.0.1:9999/private.xml' }),
+  });
+  assert.equal(ssrfRes.status, 400, 'SSRF private RSS URL must be rejected with HTTP 400');
+  const oppCreate = await fetch(`${base}/api/opportunities`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      source: 'github_bounties',
+      sourceLabel: 'GitHub 悬赏',
+      title: 'Fix UI layout bug ($120)',
+      url: 'https://github.com/example/repo/issues/42',
+      summary: 'Clean TypeScript fix',
+    }),
+  });
+  assert.equal(oppCreate.status, 200);
+  const oppJson = await oppCreate.json();
+  assert.ok(oppJson.item?.id);
+  assert.equal(oppJson.item.estimatedUsd, 120);
+  await fetch(`${base}/api/opportunities/${oppJson.item.id}`, { method: 'DELETE' });
+  console.log('SMOKE_RADAR_AND_SSRF_OK');
+
+  // 9. Lemon Plaza seeded posts & interactive post creation
+  const plazaGet = await fetch(`${base}/api/plaza/posts`);
+  assert.equal(plazaGet.status, 200);
+  const plazaJson = await plazaGet.json();
+  assert.ok(Array.isArray(plazaJson.posts) && plazaJson.posts.length >= 3);
+  console.log('SMOKE_PLAZA_OK');
 
   console.log('SMOKE_ALL_PASSED=true');
 } finally {

@@ -301,6 +301,7 @@ export interface CoworkAgentPayload {
 }
 
 export interface CoworkTurnResult {
+  turnId?: string;
   agentId: string;
   senderName: string;
   senderRole: string;
@@ -807,5 +808,190 @@ export async function deleteAgentWorkspaceFile(
   const data = (await res.json().catch(() => ({}))) as { error?: string; space: AgentSpaceSnapshot };
   if (!res.ok) throw new Error(data.error || `删除文件失败（HTTP ${res.status}）`);
   return data;
+}
+
+// --- Battle Reports Vault API (v1.3.0) ---
+export async function fetchBattleReports(): Promise<{
+  schemaVersion: number;
+  reports: import('../utils/battleReportLogic').BattleReportCard[];
+}> {
+  const res = await fetch('/api/battle-reports');
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `获取战报失败（HTTP ${res.status}）`);
+  return data;
+}
+
+export async function saveBattleReport(
+  card: import('../utils/battleReportLogic').BattleReportCard
+): Promise<{
+  report: import('../utils/battleReportLogic').BattleReportCard;
+  sharePath: string;
+  reports: import('../utils/battleReportLogic').BattleReportCard[];
+}> {
+  return postJson('/api/battle-reports', card);
+}
+
+export async function updateBattleReport(
+  id: string,
+  patch: { pinned?: boolean; topic?: string; summary?: string }
+): Promise<{
+  report: import('../utils/battleReportLogic').BattleReportCard;
+  reports: import('../utils/battleReportLogic').BattleReportCard[];
+}> {
+  const res = await fetch(`/api/battle-reports/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(patch),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `更新战报失败（HTTP ${res.status}）`);
+  return data;
+}
+
+export async function deleteBattleReport(id: string): Promise<{
+  ok: boolean;
+  reports: import('../utils/battleReportLogic').BattleReportCard[];
+}> {
+  const res = await fetch(`/api/battle-reports/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `删除战报失败（HTTP ${res.status}）`);
+  return data;
+}
+
+// --- Explore & Earn Radar + Opportunities API (v1.3.0) ---
+export type RevenuePipelineSummary = ReturnType<
+  typeof import('../utils/opportunityRadarLogic').summarizeRevenuePipeline
+>;
+
+export async function fetchOpportunities(): Promise<{
+  items: import('../utils/opportunityRadarLogic').OpportunityItem[];
+  summary: RevenuePipelineSummary;
+}> {
+  const res = await fetch('/api/opportunities');
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `获取机会池失败（HTTP ${res.status}）`);
+  return data;
+}
+
+export async function scanRadar(params: {
+  source: import('../utils/opportunityRadarLogic').RadarSourceType;
+  query?: string;
+  rssUrl?: string;
+  limit?: number;
+}): Promise<{
+  scannedCount: number;
+  items: import('../utils/opportunityRadarLogic').OpportunityItem[];
+  warnings: string[];
+}> {
+  return postJson('/api/radar/scan', params);
+}
+
+export async function saveOpportunity(
+  item: Partial<import('../utils/opportunityRadarLogic').OpportunityItem>
+): Promise<{
+  item: import('../utils/opportunityRadarLogic').OpportunityItem;
+  items: import('../utils/opportunityRadarLogic').OpportunityItem[];
+  summary: RevenuePipelineSummary;
+}> {
+  return postJson('/api/opportunities', item);
+}
+
+export async function updateOpportunity(
+  id: string,
+  patch: Partial<import('../utils/opportunityRadarLogic').OpportunityItem>
+): Promise<{
+  item: import('../utils/opportunityRadarLogic').OpportunityItem;
+  items: import('../utils/opportunityRadarLogic').OpportunityItem[];
+  summary: RevenuePipelineSummary;
+}> {
+  const res = await fetch(`/api/opportunities/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(patch),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `更新机会失败（HTTP ${res.status}）`);
+  return data;
+}
+
+export async function deleteOpportunity(id: string): Promise<{
+  ok: boolean;
+  items: import('../utils/opportunityRadarLogic').OpportunityItem[];
+  summary: RevenuePipelineSummary;
+}> {
+  const res = await fetch(`/api/opportunities/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `删除机会失败（HTTP ${res.status}）`);
+  return data;
+}
+
+export async function learnFromRadarItem(params: {
+  item: { title: string; url: string; summary: string };
+  agentId: string;
+  agentName: string;
+  saveToMemory?: boolean;
+}): Promise<{ learnedSummary: string; savedToMemory: boolean }> {
+  return postJson('/api/radar/learn', params);
+}
+
+export async function pitchOpportunity(params: {
+  item: { title: string; url: string; summary: string; estimatedUsd?: number };
+  agentName: string;
+}): Promise<{ proposalDraft: string; codeDraft: string }> {
+  return postJson('/api/radar/pitch', params);
+}
+
+// --- Lemon Plaza API (v1.3.0) ---
+export interface PlazaStateResponse {
+  posts: import('../utils/opportunityRadarLogic').PlazaPost[];
+  relationships: import('../utils/opportunityRadarLogic').PlazaRelationship[];
+}
+
+export async function fetchPlazaState(): Promise<PlazaStateResponse> {
+  const res = await fetch('/api/plaza/posts');
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `获取水果广场失败（HTTP ${res.status}）`);
+  return data;
+}
+
+export async function postPlazaAction(payload: {
+  action?: 'create' | 'like' | 'comment';
+  postId?: string;
+  authorAgentId?: string;
+  authorName?: string;
+  authorRole?: string;
+  fruitSpecies?: string;
+  personalityLabel?: string;
+  tag?: import('../utils/opportunityRadarLogic').PlazaPost['tag'];
+  title?: string;
+  content?: string;
+  sourceUrl?: string;
+}): Promise<PlazaStateResponse> {
+  return postJson('/api/plaza/posts', payload);
+}
+
+export async function tickPlaza(params: {
+  agents: Array<{
+    id: string;
+    name: string;
+    role: string;
+    fruitSpecies?: string;
+    personality?: string;
+    thinkingStyle?: string;
+  }>;
+  focusTopic?: string;
+}): Promise<PlazaStateResponse & { createdPost: import('../utils/opportunityRadarLogic').PlazaPost }> {
+  return postJson('/api/plaza/tick', params);
+}
+
+export async function promotePlazaPostToSkill(params: {
+  postId: string;
+  agentId: string;
+}): Promise<PlazaStateResponse & { skill: AgentSkillItem }> {
+  return postJson('/api/plaza/promote-skill', params);
 }
 

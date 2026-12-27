@@ -2,6 +2,25 @@
 
 All notable changes to **Lemon** are documented in this file following [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.3.0] - 2026-12-27
+
+### Added
+- **自主探索与接单中心 (`ExploreEarnView` · 吸收 Muse / OpenClaw+Moltbook / Manus 调研成果)**：
+  - **全网公开论坛与悬赏雷达**：直连 GitHub 公开悬赏 Issue、Hacker News 创客盈利帖与自定义 RSS / V2EX 订阅，内置 **Prompt 注入风险扫描 (`detectPromptInjectionRisk`)**、**SSRF 内网拦截 (`isSafePublicFeedUrl`)** 与 **ROI vs Token 成本止损估算 (`estimateGigRoi`)**。
+  - **安全程序员接单流水线 (`opportunities.json`)**：一键让 AI 学经验写入员工专属记忆、起草报价单与初始代码骨架（**强制人类确认后手动提交，零封号风险**），并追踪预估总盘、实收金额与净 ROI。
+  - **水果赛博广场 (`Lemon Plaza` · 去水贴版)**：多性格像素水果自主发帖、互评、涨亲密度，支持一键将高价值帖子沉淀为团队专属技能 (`skills.json`)。
+- **战队战报卡片持久化资产库 (`battle-reports.json` + `/share/report/:id`)**：
+  - 群聊一键生成可收藏战报卡片（附 3D 工作室 PNG 快照、水果金句、贡献统计、**逐字一致 Markdown/PRD 导出**、严格转义的只读分享页、`继续追问` / `一键复用此战队` 留存钩子），彻底免疫清缓存丢失。
+  - 流式群聊新增 `turnId` 幂等去重与 `last-write-wins` 合并 + `v0 → v1` Schema 迁移。
+- **8 种 3D 分层像素水果 & 水果渐变头像**：新增 **西瓜 🍉** 与 **芒果 🥭** 3D 体素水果，`CompanyView` 支持自由切换水果品种，`AgentAvatar` 回退渲染水果渐变徽章。
+- **3D 工作室活态升级与移动端降级视图**：摸鱼性格角色自动走去沙发/咖啡吧台端咖啡、新增一键 `拍照` PNG 快照与 `@私聊` 直达；手机竖屏 (`<640px`) 自动切换零重叠轻量水果战队卡片视图。
+- **Discord 式固定视口聊天体验（`ChatHubView` + `CollabWorkflowView`）**：锁高内部滚动、底栏输入框常驻、进入/切换 `#` 频道自动直达最新消息、日期分隔线、`↑ 加载更早消息` 窗口化加载、顶部 `搜记录 / 搜频道` 快速定位、以及上翻历史时浮动的「跳回最新 ↓」未读计数胶囊。
+- **首屏 30 秒速启 & 流式 `/圆桌`**：`ChatHubView` 首屏推出 3 张核心水果大卡片（柠檬 / 水蜜桃 / 蓝莓），`/圆桌` 升级为实时流式 `streamCoworkGroupChat()` 并支持手动停止。
+
+### Changed
+- **路由级按需拆包 (`React.lazy` + `Suspense`)**：主入口 JS Chunk 从 `1.72 MB` 单包拆分为按需加载分包，`Three.js` 3D 工作室独立异步加载。
+- 扩展零密钥冒烟脚本 (`scripts/smoke-electron.mjs`) 覆盖防缓存响应头、战报分享页 XSS 转义、SSRF 拦截、机会流水线 CRUD 与水果广场接口。
+
 ## [1.2.1] - 2026-12-27
 
 ### Fixed

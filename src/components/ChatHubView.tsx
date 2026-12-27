@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
+  ArrowDown,
   ArrowRight,
   BookmarkPlus,
   Brain,
@@ -9,6 +10,7 @@ import {
   ClipboardPlus,
   FileText,
   HelpCircle,
+  Search,
   Send,
   Sparkles,
   Square,
@@ -23,12 +25,18 @@ import {
   createAgentMemory,
   fetchAiStatus,
   quickDispatchCluster,
-  runCoworkTurn,
+  streamCoworkGroupChat,
   streamMuseChat,
   type AiBrainStatus,
 } from '../lib/apiClient';
 import { getOnboardingSteps, getQuickComposerChips } from '../utils/capabilitiesLogic';
 import { parseChatCommand } from '../utils/chatCommandLogic';
+import {
+  filterChatMessages,
+  formatChatDateDivider,
+  isNearBottom,
+  sliceVisibleChatWindow,
+} from '../utils/chatViewportLogic';
 import { recommendBestAgent, sortEventsChronologically } from '../utils/workspaceLogic';
 import type {
   AgentConfig,
@@ -118,11 +126,34 @@ export function ChatHubView({
 
   const abortRef = useRef<AbortController | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const scrollBoxRef = useRef<HTMLDivElement>(null);
   const streamEndRef = useRef<HTMLDivElement>(null);
+  const mountedSnapRef = useRef(false);
+
+  // Discord-style bounded scroll, windowing & search state
+  const [visibleCount, setVisibleCount] = useState(30);
+  const [nearBottom, setNearBottom] = useState(true);
+  const [unreadCount, setUnreadCount] = useState(0);
+  const [showSearch, setShowSearch] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
 
   const today = getTodayIso();
   const todayEvents = sortEventsChronologically(events.filter((e) => e.date === today));
   const pendingTasks = tasks.filter((t) => t.status !== 'completed' && t.status !== 'archived');
+
+  const filteredMessages = filterChatMessages(chatMessages, searchQuery);
+  const { visible: visibleMessages, hiddenCount } = sliceVisibleChatWindow(
+    filteredMessages,
+    searchQuery.trim() ? filteredMessages.length || 1 : visibleCount
+  );
+
+  const scrollToLatest = (behavior: ScrollBehavior = 'smooth') => {
+    const el = scrollBoxRef.current;
+    if (!el) return;
+    el.scrollTo({ top: el.scrollHeight, behavior });
+    setNearBottom(true);
+    setUnreadCount(0);
+  };
 
   useEffect(() => {
     let active = true;
@@ -144,8 +175,21 @@ export function ChatHubView({
     }
   }, [onConsumeDraft, pendingDraft]);
 
+  // Snap straight to the newest message when opening/returning to chat (zero scrolling needed!)
   useEffect(() => {
-    streamEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+    const el = scrollBoxRef.current;
+    if (!el) return;
+    if (!mountedSnapRef.current) {
+      mountedSnapRef.current = true;
+      el.scrollTop = el.scrollHeight;
+      return;
+    }
+    if (nearBottom) {
+      el.scrollTop = el.scrollHeight;
+    } else if (chatMessages.length > 0) {
+      setUnreadCount((c) => c + 1);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chatMessages.length, streamingText]);
 
   const showToast = (msg: string) => {
@@ -170,38 +214,69 @@ export function ChatHubView({
     setStreamingText('');
 
     try {
-      // 1. /圆桌 or @全体 — Run live 4-agent debate directly in chat
+      // 1. /圆桌 or @全体 — Real-time streaming multi-agent debate directly in chat
       if (parsed.kind === 'council') {
         const councilAgents = agents.slice(0, 4);
+        const controller = new AbortController();
+        abortRef.current = controller;
+        const seenTurnIds = new Set<string>();
+        const sections: string[] = [`> **4 人流式圆桌会议** · 议题：${parsed.topic}`];
         setStreamingMeta({
           agentName: 'Lemon 4 人圆桌',
-          agentRole: `正在围绕「${parsed.topic}」多视角审辩...`,
+          agentRole: `正在围绕「${parsed.topic}」实时轮流发言...`,
         });
-        const res = await runCoworkTurn({
-          topic: parsed.topic,
-          mode: 'debate',
-          prompt: parsed.prompt,
-          agents: councilAgents.map((a) => ({
-            id: a.id,
-            name: a.name,
-            role: a.role,
-            department: a.department,
-            systemPrompt: a.systemPrompt,
-          })),
-          previousMessages: [],
-        });
-        const formatted = [
-          `> **4 人圆桌会议** · 驱动引擎：${res.usedProvider || 'AI 大脑'}`,
-          '',
-          ...res.turns.map(
-            (t) => `### ${t.senderName}（${t.senderRole}）\n${t.content}`
-          ),
-          '',
-          '---',
-          res.summary,
-        ].join('\n\n');
-        onAppendMessage({ role: 'assistant', content: formatted });
-        showToast('圆桌会议已收敛，可一键「存为笔记」或「记住」');
+        setStreamingText(sections.join('\n\n'));
+        let finalSummary = '';
+
+        await streamCoworkGroupChat(
+          {
+            topic: parsed.topic,
+            mode: 'debate',
+            prompt: parsed.prompt,
+            agents: councilAgents.map((a) => ({
+              id: a.id,
+              name: a.name,
+              role: a.role,
+              department: a.department,
+              systemPrompt: a.systemPrompt,
+              personality: a.personality,
+              personalityNote: a.personalityNote,
+              thinkingStyle: a.thinkingStyle,
+              providerId: a.providerId,
+              modelId: a.modelId,
+              temperature: a.temperature,
+            })),
+            previousMessages: [],
+          },
+          (evt) => {
+            if (evt.type === 'step_start' && evt.senderName) {
+              setStreamingMeta({
+                agentName: `${evt.senderName}`,
+                agentRole: evt.activity || `第 ${evt.step}/${evt.totalSteps} 步思考中…`,
+              });
+            } else if (evt.type === 'agent_turn' && evt.turn) {
+              const tKey = evt.turn.turnId || `${evt.turn.agentId}_${evt.step}`;
+              if (seenTurnIds.has(tKey)) return;
+              seenTurnIds.add(tKey);
+              sections.push(`### ${evt.turn.senderName}（${evt.turn.senderRole}）\n${evt.turn.content}`);
+              setStreamingText(sections.join('\n\n'));
+            } else if (evt.type === 'synth_start') {
+              setStreamingMeta({
+                agentName: 'Lemon 汇总结论',
+                agentRole: evt.activity || '正在提炼行动清单…',
+              });
+            } else if (evt.type === 'done' && evt.summary) {
+              finalSummary = evt.summary;
+            }
+          },
+          controller.signal
+        );
+
+        if (finalSummary) {
+          sections.push('---', finalSummary);
+        }
+        onAppendMessage({ role: 'assistant', content: sections.join('\n\n') });
+        showToast('流式圆桌已收敛，可一键「存为笔记」或前往「3D 工坊」生成战报卡片');
         return;
       }
 
@@ -416,9 +491,9 @@ export function ChatHubView({
   };
 
   return (
-    <div className="flex flex-col xl:flex-row gap-6 h-full min-h-0">
-      {/* Main Conversational Canvas */}
-      <section className="flex-1 min-w-0 flex flex-col bg-white border border-slate-200 rounded-xl overflow-hidden">
+    <div className="flex flex-col xl:flex-row gap-5 xl:h-[calc(100vh-7.25rem)] min-h-[540px]">
+      {/* Main Conversational Canvas (Discord-style viewport-locked shell) */}
+      <section className="relative flex-1 min-w-0 h-[calc(100vh-11rem)] min-h-[480px] xl:h-full flex flex-col bg-white border border-slate-200 rounded-xl overflow-hidden">
         <div className="flex items-center justify-between gap-4 px-5 py-4 border-b border-slate-200">
           <div className="flex items-center gap-3 min-w-0">
             <img
@@ -456,7 +531,23 @@ export function ChatHubView({
               </p>
             </div>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              aria-label="搜索聊天记录"
+              onClick={() => {
+                setShowSearch((prev) => !prev);
+                if (showSearch) setSearchQuery('');
+              }}
+              className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap ${
+                showSearch
+                  ? 'bg-slate-900 text-white border-slate-900'
+                  : 'text-slate-600 bg-slate-50 border-slate-200 hover:bg-slate-100'
+              }`}
+            >
+              <Search className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">搜记录</span>
+            </button>
             <button
               type="button"
               onClick={() => setShowOnboarding((prev) => !prev)}
@@ -476,6 +567,37 @@ export function ChatHubView({
           </div>
         </div>
 
+        {/* Inline Discord-style message search bar */}
+        {showSearch && (
+          <div className="px-5 py-2.5 bg-[#F8FAFC] border-b border-slate-200 flex items-center gap-2">
+            <Search className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="输入关键词快速定位历史消息（无需一直往上翻）..."
+              autoFocus
+              className="flex-1 bg-transparent text-xs text-slate-800 focus:outline-none"
+            />
+            {searchQuery && (
+              <span className="text-[11px] text-slate-500 whitespace-nowrap">
+                匹配 {filteredMessages.length} 条
+              </span>
+            )}
+            <button
+              type="button"
+              aria-label="关闭搜索"
+              onClick={() => {
+                setSearchQuery('');
+                setShowSearch(false);
+              }}
+              className="text-slate-400 hover:text-slate-700"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
         {feedback && (
           <div
             role="status"
@@ -485,19 +607,47 @@ export function ChatHubView({
           </div>
         )}
 
-        {/* Message Stream */}
-        <div className="flex-1 overflow-y-auto px-5 py-5 space-y-5">
-          {/* First-Run 30-Second Guided Discovery Card (Zero-doc onboarding from capabilities.json) */}
+        {/* Message Stream (internal scroll only — pinned header & bottom composer!) */}
+        <div
+          ref={scrollBoxRef}
+          onScroll={(e) => {
+            const el = e.currentTarget;
+            const atBottom = isNearBottom(el.scrollHeight, el.scrollTop, el.clientHeight);
+            setNearBottom(atBottom);
+            if (atBottom && unreadCount > 0) setUnreadCount(0);
+          }}
+          className="relative flex-1 overflow-y-auto px-5 py-5 space-y-5"
+        >
+          {/* Discord-style load older window button */}
+          {hiddenCount > 0 && !searchQuery.trim() && (
+            <div className="flex justify-center">
+              <button
+                type="button"
+                onClick={() => {
+                  const el = scrollBoxRef.current;
+                  const prevH = el?.scrollHeight || 0;
+                  setVisibleCount((c) => c + 30);
+                  window.requestAnimationFrame(() => {
+                    if (el) el.scrollTop += el.scrollHeight - prevH;
+                  });
+                }}
+                className="px-3.5 py-1.5 text-xs font-medium text-slate-600 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-full transition-colors"
+              >
+                ↑ 加载更早的 30 条消息（还有 {hiddenCount} 条）
+              </button>
+            </div>
+          )}
+          {/* First-Run 30-Second Aha! Hero Cards (3 core fruits: Lemon / Peach / Blueberry) */}
           {showOnboarding && (
             <div className="rounded-xl border border-amber-200 bg-gradient-to-br from-amber-50/90 via-white to-blue-50/50 p-4 space-y-3">
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
                   <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-900">
                     <Sparkles className="w-3.5 h-3.5" />
-                    30 秒上手 Lemon · 点一下立即体验（无需记命令）
+                    今天想让水果战队帮你干啥？（30 秒速启）
                   </p>
                   <p className="text-[11px] text-slate-600 mt-0.5">
-                    随时点击左上角像素柠檬图标或按 Ctrl+K 呼出统一能力面板
+                    精选 3 位核心水果，点一下直接出结果；更多水果与性格在「AI 公司」随时克隆多开。
                   </p>
                 </div>
                 <button
@@ -510,31 +660,54 @@ export function ChatHubView({
                 </button>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                {onboardingSteps.map((step) => (
+                {[
+                  {
+                    id: 'fruit_lemon',
+                    emoji: '🍋',
+                    title: '柠檬参谋长',
+                    badge: '今日与变现',
+                    desc: '梳理今天高优重点与离现金流最近的 1 个行动',
+                    prompt: onboardingSteps[0]?.prompt || '帮我梳理今天的日程安排与最快变现行动清单',
+                  },
+                  {
+                    id: 'fruit_peach',
+                    emoji: '🍑',
+                    title: '水蜜桃产品',
+                    badge: '拆解 PRD',
+                    desc: '把一个模糊灵感直接拆成 1 页需求文档与验收清单',
+                    prompt: '@Peach 帮我把「一人公司 AI 助手」拆成 1 页可落地的首版 PRD 与验收清单',
+                  },
+                  {
+                    id: 'fruit_blueberry',
+                    emoji: '🫐',
+                    title: '蓝莓圆桌会',
+                    badge: '4 人流式审辩',
+                    desc: '一键召集 4 只水果从商业/产品/架构/运营实时开辩',
+                    prompt: '/圆桌 评估本周产品迭代、技术风险与局域网多机分工',
+                  },
+                ].map((card) => (
                   <button
-                    key={step.id}
+                    key={card.id}
                     type="button"
                     disabled={loading}
                     onClick={() => {
                       dismissOnboarding();
-                      showToast(`已启动「${step.title}」，3 秒内开始响应`);
-                      void handleSend(step.prompt);
+                      showToast(`已唤醒「${card.title}」，正在实时输出…`);
+                      void handleSend(card.prompt);
                     }}
-                    className="p-3 rounded-lg bg-white border border-slate-200 hover:border-amber-300 hover:shadow-xs text-left transition-all disabled:opacity-50"
+                    className="p-3 rounded-xl bg-white border border-slate-200 hover:border-amber-300 hover:shadow-xs text-left transition-all disabled:opacity-50"
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-900">
-                        <span className="w-4 h-4 rounded-full bg-slate-900 text-white text-[10px] inline-flex items-center justify-center shrink-0">
-                          {step.stepLabel}
-                        </span>
-                        {step.title}
+                        <span className="text-base leading-none">{card.emoji}</span>
+                        {card.title}
                       </span>
                       <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 shrink-0">
-                        {step.badge}
+                        {card.badge}
                       </span>
                     </div>
                     <p className="text-[11px] text-slate-500 mt-1.5 leading-snug">
-                      {step.description}
+                      {card.desc}
                     </p>
                   </button>
                 ))}
@@ -542,16 +715,29 @@ export function ChatHubView({
             </div>
           )}
 
-          {chatMessages.map((msg) => {
+          {visibleMessages.map((msg, idx) => {
             const sender = msg.role === 'assistant' ? messageSenders[msg.content.slice(0, 48)] : undefined;
             const agentObj = sender ? agents.find((a) => a.id === sender.agentId) : undefined;
             const remembered = Boolean(savedMemoryKeys[msg.id]);
+            const dateLabel = formatChatDateDivider(msg.timestamp, today);
+            const prevDateLabel =
+              idx > 0 ? formatChatDateDivider(visibleMessages[idx - 1].timestamp, today) : '';
+            const showDateDivider = idx === 0 || dateLabel !== prevDateLabel;
 
             return (
-              <div
-                key={msg.id}
-                className={`flex gap-3 ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
-              >
+              <div key={msg.id} className="space-y-4">
+                {showDateDivider && (
+                  <div className="flex items-center gap-3 select-none">
+                    <div className="h-px flex-1 bg-slate-200/80" />
+                    <span className="text-[10px] font-medium text-slate-400 px-2 py-0.5 rounded-full bg-slate-50 border border-slate-200/70">
+                      {dateLabel}
+                    </span>
+                    <div className="h-px flex-1 bg-slate-200/80" />
+                  </div>
+                )}
+                <div
+                  className={`flex gap-3 ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
+                >
                 {msg.role === 'assistant' &&
                   (agentObj ? (
                     <AgentAvatar src={agentObj.avatar} name={agentObj.name} size="sm" />
@@ -616,9 +802,16 @@ export function ChatHubView({
                     </>
                   )}
                 </div>
+                </div>
               </div>
             );
           })}
+
+          {searchQuery.trim() && visibleMessages.length === 0 && (
+            <p className="text-center text-xs text-slate-400 py-8">
+              没有找到包含「{searchQuery}」的消息
+            </p>
+          )}
 
           {loading && (
             <div className="flex items-start gap-3">
@@ -660,8 +853,22 @@ export function ChatHubView({
           <div ref={streamEndRef} />
         </div>
 
-        {/* Unified Single-Source Command Chips + Prompt Starters + Composer */}
-        <div className="border-t border-slate-200 p-4 space-y-2.5 bg-white">
+        {/* Floating Discord-style Jump-to-Latest Pill */}
+        {!nearBottom && (
+          <div className="pointer-events-none relative h-0">
+            <button
+              type="button"
+              onClick={() => scrollToLatest('smooth')}
+              className="pointer-events-auto absolute bottom-3 left-1/2 -translate-x-1/2 z-20 inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-slate-900/92 hover:bg-slate-800 backdrop-blur-md rounded-full shadow-md border border-slate-700/60 transition-all"
+            >
+              <ArrowDown className="w-3.5 h-3.5" />
+              {unreadCount > 0 ? `有 ${unreadCount} 条新消息 · 跳回最新` : '正在看历史 · 跳回最新'}
+            </button>
+          </div>
+        )}
+
+        {/* Unified Single-Source Command Chips + Prompt Starters + Composer (permanently pinned) */}
+        <div className="shrink-0 border-t border-slate-200 p-4 space-y-2.5 bg-white">
           <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
             {quickChips.map((chip) => (
               <button
@@ -731,7 +938,7 @@ export function ChatHubView({
       </section>
 
       {/* Right Context Rail: Today Schedule + Quick Capture + Company Pulse */}
-      <aside className="w-full xl:w-80 shrink-0 flex flex-col gap-5">
+      <aside className="w-full xl:w-80 shrink-0 flex flex-col gap-5 xl:overflow-y-auto xl:pr-0.5">
         {/* Today Schedule Card */}
         <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3.5">
           <div className="flex items-center justify-between">

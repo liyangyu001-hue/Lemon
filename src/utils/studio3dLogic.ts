@@ -6,8 +6,11 @@ import type {
   AgentPersonality,
   AgentThinkingStyle,
   CoworkMessage,
+  FruitSpecies,
   StudioSceneTemplate,
 } from '../types';
+
+export type { FruitSpecies };
 
 export interface SceneTemplateMeta {
   id: StudioSceneTemplate;
@@ -133,8 +136,6 @@ export const STUDIO_SCENE_TEMPLATES: SceneTemplateMeta[] = [
   },
 ];
 
-export type FruitSpecies = 'lemon' | 'peach' | 'blueberry' | 'avocado' | 'strawberry' | 'orange';
-
 export const FRUIT_SPECIES_ORDER: FruitSpecies[] = [
   'lemon',
   'peach',
@@ -142,15 +143,22 @@ export const FRUIT_SPECIES_ORDER: FruitSpecies[] = [
   'avocado',
   'strawberry',
   'orange',
+  'watermelon',
+  'mango',
 ];
 
-export const FRUIT_SPECIES_META: Record<FruitSpecies, { label: string; emoji: string; isDarkSkin?: boolean }> = {
-  lemon: { label: '柠檬', emoji: '🍋' },
-  peach: { label: '水蜜桃', emoji: '🍑' },
-  blueberry: { label: '蓝莓', emoji: '🫐', isDarkSkin: true },
-  avocado: { label: '牛油果', emoji: '🥑' },
-  strawberry: { label: '草莓', emoji: '🍓' },
-  orange: { label: '甜橙', emoji: '🍊' },
+export const FRUIT_SPECIES_META: Record<
+  FruitSpecies,
+  { label: string; emoji: string; isDarkSkin?: boolean; bgClass: string }
+> = {
+  lemon: { label: '柠檬', emoji: '🍋', bgClass: 'from-amber-100 to-yellow-200 border-amber-300' },
+  peach: { label: '水蜜桃', emoji: '🍑', bgClass: 'from-rose-100 to-orange-100 border-rose-200' },
+  blueberry: { label: '蓝莓', emoji: '🫐', isDarkSkin: true, bgClass: 'from-indigo-100 to-blue-200 border-indigo-300' },
+  avocado: { label: '牛油果', emoji: '🥑', bgClass: 'from-lime-100 to-emerald-100 border-emerald-300' },
+  strawberry: { label: '草莓', emoji: '🍓', bgClass: 'from-rose-100 to-pink-200 border-rose-300' },
+  orange: { label: '甜橙', emoji: '🍊', bgClass: 'from-orange-100 to-amber-200 border-orange-300' },
+  watermelon: { label: '西瓜', emoji: '🍉', bgClass: 'from-emerald-100 to-rose-100 border-emerald-300' },
+  mango: { label: '芒果', emoji: '🥭', bgClass: 'from-amber-100 to-orange-200 border-amber-300' },
 };
 
 export interface ModelArchetypeMeta {
@@ -337,15 +345,18 @@ export function getModelArchetypeMeta(id?: AgentModelArchetype): ModelArchetypeM
 }
 
 export function resolveFruitSpecies(
-  agent: Pick<AgentConfig, 'id' | 'name'>,
+  agent: Pick<AgentConfig, 'id' | 'name' | 'fruitSpecies'>,
   idx = 0
 ): FruitSpecies {
+  if (agent.fruitSpecies && FRUIT_SPECIES_META[agent.fruitSpecies]) return agent.fruitSpecies;
   const key = `${agent.id} ${agent.name}`.toLowerCase();
   if (key.includes('lemon') || key.includes('柠檬') || key.includes('chief')) return 'lemon';
   if (key.includes('peach') || key.includes('桃') || key.includes('cpo')) return 'peach';
   if (key.includes('blueberry') || key.includes('蓝莓') || key.includes('cto')) return 'blueberry';
   if (key.includes('avocado') || key.includes('牛油果') || key.includes('ops')) return 'avocado';
   if (key.includes('strawberry') || key.includes('草莓')) return 'strawberry';
+  if (key.includes('watermelon') || key.includes('西瓜')) return 'watermelon';
+  if (key.includes('mango') || key.includes('芒果')) return 'mango';
   if (key.includes('orange') || key.includes('橙') || key.includes('橘') || key.includes('柑')) return 'orange';
   return FRUIT_SPECIES_ORDER[idx % FRUIT_SPECIES_ORDER.length];
 }

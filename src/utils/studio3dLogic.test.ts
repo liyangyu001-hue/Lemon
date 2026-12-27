@@ -49,14 +49,20 @@ test('resolve helpers honor explicit config and default Fruit Squad members to f
   );
 });
 
-test('resolveFruitSpecies maps English and Chinese fruit names accurately', () => {
+test('resolveFruitSpecies maps all 8 English, Chinese, and explicit fruit species', () => {
   assert.equal(resolveFruitSpecies({ id: 'agent_chief', name: 'Lemon' }, 0), 'lemon');
   assert.equal(resolveFruitSpecies({ id: 'agent_cpo', name: 'Peach' }, 1), 'peach');
   assert.equal(resolveFruitSpecies({ id: 'agent_cto', name: 'Blueberry' }, 2), 'blueberry');
   assert.equal(resolveFruitSpecies({ id: 'agent_ops', name: 'Avocado' }, 3), 'avocado');
   assert.equal(resolveFruitSpecies({ id: 'custom_s', name: '草莓编剧' }, 0), 'strawberry');
   assert.equal(resolveFruitSpecies({ id: 'custom_o', name: '甜橙运营' }, 0), 'orange');
-  assert.equal(resolveFruitSpecies({ id: 'custom_x', name: 'Mystery' }, 5), 'orange');
+  assert.equal(resolveFruitSpecies({ id: 'custom_w', name: '西瓜剪辑师' }, 0), 'watermelon');
+  assert.equal(resolveFruitSpecies({ id: 'custom_m', name: '芒果策划' }, 0), 'mango');
+  assert.equal(
+    resolveFruitSpecies({ id: 'custom_x', name: 'Mystery', fruitSpecies: 'watermelon' }, 0),
+    'watermelon'
+  );
+  assert.equal(resolveFruitSpecies({ id: 'custom_y', name: 'Mystery' }, 7), 'mango');
 });
 
 test('estimateTokens and computeGroupChatStats aggregate multi-agent contribution accurately', () => {

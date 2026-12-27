@@ -1,32 +1,60 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   Activity,
+  ArrowDown,
   ArrowRight,
   BarChart3,
   BookmarkPlus,
   CheckCircle2,
+  Download,
   Eye,
   EyeOff,
+  FileCheck2,
   GitBranch,
   Play,
   Plus,
+  Search,
   Send,
   Server,
   Square,
   Trash2,
   Users,
+  X,
 } from 'lucide-react';
 import { AgentAvatar } from './AgentAvatar';
+import { BattleReportCardModal } from './BattleReportCardModal';
 import { MarkdownView } from './MarkdownView';
-import { VisualOfficeStage, type AgentLiveState } from './VisualOfficeStage';
+import type { AgentLiveState } from './VisualOfficeStage';
 import {
   buildWorkspaceContextPayload,
+  deleteBattleReport,
   dispatchGatewayPayload,
   fetchAgentSpaceSummaries,
+  fetchBattleReports,
   pingGatewayConnector,
   runWorkflowStep,
+  saveBattleReport,
   streamCoworkGroupChat,
+  updateBattleReport,
 } from '../lib/apiClient';
+import {
+  buildBattleReportFromSession,
+  deduplicateCoworkMessages,
+  exportBattleReportMarkdown,
+  mergeBattleReports,
+  migrateBattleReportStore,
+  type BattleReportCard,
+} from '../utils/battleReportLogic';
+import {
+  filterChatMessages,
+  formatChatDateDivider,
+  isNearBottom,
+  sliceVisibleChatWindow,
+} from '../utils/chatViewportLogic';
+
+const VisualOfficeStage = lazy(() =>
+  import('./VisualOfficeStage').then((m) => ({ default: m.VisualOfficeStage }))
+);
 import {
   computeGroupChatStats,
   getPersonalityMeta,
@@ -74,6 +102,7 @@ interface CollabWorkflowViewProps {
   onUpdateConnector: (id: string, updates: Partial<Omit<ServerConnector, 'id'>>) => void;
   onDeleteConnector: (id: string) => void;
   onOpenAgentSpace: (agentId: string) => void;
+  onDirectChatAgent?: (agentName: string) => void;
   initialSceneTemplate?: StudioSceneTemplate;
   initialCoworkPrompt?: string;
   onConsumeTourPreset?: () => void;
@@ -117,6 +146,7 @@ export function CollabWorkflowView({
   onUpdateConnector,
   onDeleteConnector,
   onOpenAgentSpace,
+  onDirectChatAgent,
   initialSceneTemplate,
   initialCoworkPrompt,
   onConsumeTourPreset,
@@ -130,7 +160,42 @@ export function CollabWorkflowView({
   const [activeSpeakerAgentId, setActiveSpeakerAgentId] = useState<string | null>(null);
   const [liveProgress, setLiveProgress] = useState<{ pct: number; label: string } | null>(null);
   const [showStatsPanel, setShowStatsPanel] = useState(true);
+  const [latestSnapshotUrl, setLatestSnapshotUrl] = useState<string | undefined>(undefined);
+  const [battleReports, setBattleReports] = useState<BattleReportCard[]>(() => {
+    try {
+      const raw = window.localStorage.getItem('lemon_battle_reports_v1');
+      return raw ? migrateBattleReportStore(JSON.parse(raw)).reports : [];
+    } catch {
+      return [];
+    }
+  });
+  const [activeReportModal, setActiveReportModal] = useState<BattleReportCard | null>(null);
   const coworkAbortRef = useRef<AbortController | null>(null);
+  const coworkScrollRef = useRef<HTMLDivElement | null>(null);
+  const [cwVisibleCount, setCwVisibleCount] = useState(30);
+  const [cwNearBottom, setCwNearBottom] = useState(true);
+  const [cwUnreadCount, setCwUnreadCount] = useState(0);
+  const [cwShowSearch, setCwShowSearch] = useState(false);
+  const [cwSearchQuery, setCwSearchQuery] = useState('');
+
+  useEffect(() => {
+    fetchBattleReports()
+      .then((res) => {
+        setBattleReports((prev) => {
+          const merged = mergeBattleReports(prev, res.reports);
+          try {
+            window.localStorage.setItem(
+              'lemon_battle_reports_v1',
+              JSON.stringify({ schemaVersion: 1, reports: merged.slice(0, 30) })
+            );
+          } catch {
+            // ignore quota errors
+          }
+          return merged;
+        });
+      })
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     fetchAgentSpaceSummaries()
@@ -209,6 +274,30 @@ export function CollabWorkflowView({
     () => coworkSessions.find((s) => s.id === selectedSessionId) || coworkSessions[0] || null,
     [coworkSessions, selectedSessionId]
   );
+
+  // Snap straight to newest message whenever switching Discord-style channel
+  useEffect(() => {
+    setCwVisibleCount(30);
+    setCwUnreadCount(0);
+    setCwNearBottom(true);
+    setCwSearchQuery('');
+    window.requestAnimationFrame(() => {
+      const el = coworkScrollRef.current;
+      if (el) el.scrollTop = el.scrollHeight;
+    });
+  }, [activeSession?.id]);
+
+  // Smart scroll follow when new streamed messages arrive
+  useEffect(() => {
+    const el = coworkScrollRef.current;
+    if (!el || !activeSession) return;
+    if (cwNearBottom) {
+      el.scrollTop = el.scrollHeight;
+    } else if (activeSession.messages.length > 0) {
+      setCwUnreadCount((c) => c + 1);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeSession?.messages.length, coworkRunning]);
 
   const latestSnippetsByAgent = useMemo(() => {
     const map: Record<string, string> = {};
@@ -365,6 +454,7 @@ export function CollabWorkflowView({
             const t = evt.turn;
             const agentMsg: CoworkMessage = {
               id: generateDocId('cwm'),
+              turnId: t.turnId,
               senderType: 'agent',
               agentId: t.agentId,
               senderName: t.senderName,
@@ -378,7 +468,9 @@ export function CollabWorkflowView({
               usedModel: t.usedModel,
               timestamp: new Date().toISOString(),
             };
-            accumulated.push(agentMsg);
+            const dedupedNext = deduplicateCoworkMessages([...accumulated, agentMsg]);
+            accumulated.length = 0;
+            accumulated.push(...dedupedNext);
             void onUpdateCowork(activeSession.id, { messages: [...accumulated] });
             setLiveProgress({
               pct: evt.progressPct || 50,
@@ -702,22 +794,65 @@ export function CollabWorkflowView({
             </button>
           </div>
           {showStudio && (
-            <VisualOfficeStage
-              agents={agents}
-              activeCoworkAgentIds={activeSession?.participantAgentIds || agents.slice(0, 3).map((a) => a.id)}
-              coworkTopic={activeSession?.topic || '团队结伴协作'}
-              coworkMode={activeSession?.mode || 'relay'}
-              coworkRunning={coworkRunning}
-              activeSpeakerAgentId={activeSpeakerAgentId}
-              latestSnippetsByAgent={latestSnippetsByAgent}
-              agentLiveStates={agentLiveStates}
-              sceneTemplate={sceneTemplate}
-              onSceneTemplateChange={setSceneTemplate}
-              tasks={tasks}
-              spaceSummaries={spaceSummaries}
-              onOpenAgentSpace={onOpenAgentSpace}
-              onToggleParticipant={activeSession ? handleToggleSessionParticipant : undefined}
-            />
+            <Suspense
+              fallback={
+                <div className="bg-white border border-slate-200 rounded-xl h-[380px] flex flex-col items-center justify-center gap-2">
+                  <div className="w-6 h-6 border-2 border-slate-200 border-t-[#2563EB] rounded-full animate-spin" />
+                  <p className="text-xs text-slate-500">正在按需加载 3D 像素水果工作室…</p>
+                </div>
+              }
+            >
+              <VisualOfficeStage
+                agents={agents}
+                activeCoworkAgentIds={activeSession?.participantAgentIds || agents.slice(0, 3).map((a) => a.id)}
+                coworkTopic={activeSession?.topic || '团队结伴协作'}
+                coworkMode={activeSession?.mode || 'relay'}
+                coworkRunning={coworkRunning}
+                activeSpeakerAgentId={activeSpeakerAgentId}
+                latestSnippetsByAgent={latestSnippetsByAgent}
+                agentLiveStates={agentLiveStates}
+                sceneTemplate={sceneTemplate}
+                onSceneTemplateChange={setSceneTemplate}
+                tasks={tasks}
+                spaceSummaries={spaceSummaries}
+                onOpenAgentSpace={onOpenAgentSpace}
+                onDirectChatAgent={onDirectChatAgent}
+                onCaptureSnapshot={setLatestSnapshotUrl}
+                onToggleParticipant={activeSession ? handleToggleSessionParticipant : undefined}
+              />
+            </Suspense>
+          )}
+
+          {/* Collectible Squad Battle Reports Timeline Strip */}
+          {battleReports.length > 0 && (
+            <div className="bg-white border border-slate-200 rounded-xl p-3.5 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-slate-800">
+                  🏆 战队战报时间线（持久化资产 · {battleReports.length} 张）
+                </span>
+                <span className="text-[11px] text-slate-400">清缓存不丢 · 支持只读分享链接</span>
+              </div>
+              <div className="flex gap-2.5 overflow-x-auto pb-1">
+                {battleReports.slice(0, 8).map((rep) => (
+                  <button
+                    key={rep.id}
+                    type="button"
+                    onClick={() => setActiveReportModal(rep)}
+                    className="shrink-0 w-56 text-left p-2.5 rounded-lg border border-slate-200 bg-[#F8FAFC] hover:border-blue-300 hover:bg-white transition-all space-y-1"
+                  >
+                    <p className="text-xs font-semibold text-slate-900 truncate">
+                      {rep.pinned ? '📌 ' : ''}{rep.topic}
+                    </p>
+                    <p className="text-[10px] text-slate-500 truncate">
+                      {rep.participants.map((p) => `${p.fruitEmoji}${p.name}`).join(' · ') || '水果战队'}
+                    </p>
+                    <p className="text-[10px] text-slate-400 font-mono">
+                      {rep.stats.totalTurns} 轮 · {rep.stats.totalChars} 字
+                    </p>
+                  </button>
+                ))}
+              </div>
+            </div>
           )}
           <div className="flex flex-col lg:flex-row gap-5">
           {/* Left: Sessions List */}
@@ -802,7 +937,7 @@ export function CollabWorkflowView({
               </form>
             )}
 
-            <div className="divide-y divide-slate-100">
+            <div className="p-1.5 space-y-0.5 max-h-[360px] overflow-y-auto">
               {coworkSessions.map((s) => {
                 const selected = activeSession?.id === s.id;
                 return (
@@ -810,22 +945,36 @@ export function CollabWorkflowView({
                     key={s.id}
                     type="button"
                     onClick={() => setSelectedSessionId(s.id)}
-                    className={`w-full text-left p-4 transition-colors ${
-                      selected ? 'bg-[#EFF6FF]' : 'hover:bg-slate-50'
+                    className={`w-full text-left px-3 py-2.5 rounded-lg transition-colors flex items-center justify-between gap-2 ${
+                      selected
+                        ? 'bg-[#EFF6FF] text-[#1D4ED8]'
+                        : 'hover:bg-slate-50 text-slate-700'
                     }`}
                   >
-                    <p className="text-sm font-semibold text-slate-900 line-clamp-1">{s.topic}</p>
-                    <p className="text-xs text-slate-500 mt-1">
-                      {MODE_LABELS[s.mode]} · {s.participantAgentIds.length} 位智能体
-                    </p>
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold truncate">
+                        <span className="text-slate-400 mr-1">#</span>
+                        {s.topic}
+                      </p>
+                      <p className="text-[10px] text-slate-500 mt-0.5">
+                        {MODE_LABELS[s.mode]} · {s.participantAgentIds.length} 人
+                      </p>
+                    </div>
+                    <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-full bg-white border border-slate-200 text-slate-500 shrink-0">
+                      {s.messages.length}
+                    </span>
                   </button>
                 );
               })}
             </div>
           </aside>
 
-          {/* Right: Active Co-Work Room */}
-          <section className="flex-1 min-w-0 bg-white border border-slate-200 rounded-xl overflow-hidden flex flex-col">
+          {/* Right: Active Co-Work Room (Discord-style bounded scrollable channel) */}
+          <section
+            className={`relative flex-1 min-w-0 bg-white border border-slate-200 rounded-xl overflow-hidden flex flex-col ${
+              showStudio ? 'h-[560px]' : 'h-[calc(100vh-13rem)] min-h-[520px]'
+            }`}
+          >
             {!activeSession ? (
               <div className="p-10 text-center text-sm text-slate-500">
                 请选择左侧房间或新建一场多智能体结伴协作。
@@ -840,26 +989,89 @@ export function CollabWorkflowView({
                         协作模式：{MODE_LABELS[activeSession.mode]} · 共 {activeSession.messages.length} 条讨论
                       </p>
                     </div>
-                    {activeSession.summary && (
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          await onSaveAsNote({
-                            title: `结伴共创结论：${activeSession.topic}`,
-                            content: activeSession.summary,
-                            folder: '会议纪要',
-                            tags: ['结伴协作'],
-                            pinned: false,
-                            sourceAgent: '多智能体团队',
-                          });
-                          flashToast('协作共识已保存至知识笔记库');
-                        }}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg whitespace-nowrap"
-                      >
-                        <BookmarkPlus className="w-3.5 h-3.5" />
-                        共识存为笔记
-                      </button>
-                    )}
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {activeSession.messages.some((m) => m.senderType === 'agent') && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const card = buildBattleReportFromSession({
+                                sessionId: activeSession.id,
+                                topic: activeSession.topic,
+                                mode: activeSession.mode,
+                                sceneTemplate,
+                                summary: activeSession.summary,
+                                messages: activeSession.messages,
+                                agents,
+                                snapshotDataUrl: latestSnapshotUrl,
+                              });
+                              try {
+                                const res = await saveBattleReport(card);
+                                setBattleReports(res.reports);
+                                setActiveReportModal(res.report);
+                                flashToast('已生成并持久化「战队战报卡片」，支持分享链接与追问复用！');
+                              } catch {
+                                const next = mergeBattleReports(battleReports, [card]);
+                                setBattleReports(next);
+                                setActiveReportModal(card);
+                                flashToast('已在本地生成战报卡片');
+                              }
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-lg whitespace-nowrap"
+                          >
+                            <FileCheck2 className="w-3.5 h-3.5" />
+                            生成战报卡片
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const card = buildBattleReportFromSession({
+                                sessionId: activeSession.id,
+                                topic: activeSession.topic,
+                                mode: activeSession.mode,
+                                sceneTemplate,
+                                summary: activeSession.summary,
+                                messages: activeSession.messages,
+                                agents,
+                              });
+                              const md = exportBattleReportMarkdown(card);
+                              const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+                              const url = URL.createObjectURL(blob);
+                              const a = document.createElement('a');
+                              a.href = url;
+                              a.download = `lemon-${activeSession.id}.md`;
+                              a.click();
+                              URL.revokeObjectURL(url);
+                              flashToast('已导出逐字一致的 Markdown / PRD 文件');
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg whitespace-nowrap"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            导出 .md
+                          </button>
+                        </>
+                      )}
+                      {activeSession.summary && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await onSaveAsNote({
+                              title: `结伴共创结论：${activeSession.topic}`,
+                              content: activeSession.summary,
+                              folder: '会议纪要',
+                              tags: ['结伴协作'],
+                              pinned: false,
+                              sourceAgent: '多智能体团队',
+                            });
+                            flashToast('协作共识已保存至知识笔记库');
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg whitespace-nowrap"
+                        >
+                          <BookmarkPlus className="w-3.5 h-3.5" />
+                          共识存为笔记
+                        </button>
+                      )}
+                    </div>
                   </div>
 
                   {/* Participating Agents */}
@@ -902,8 +1114,47 @@ export function CollabWorkflowView({
                       <BarChart3 className="w-3 h-3" />
                       {showStatsPanel ? '隐藏统计' : '查看统计'}
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCwShowSearch((prev) => !prev);
+                        if (cwShowSearch) setCwSearchQuery('');
+                      }}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded-full border ${
+                        cwShowSearch
+                          ? 'bg-slate-900 text-white border-slate-900'
+                          : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                      }`}
+                    >
+                      <Search className="w-3 h-3" />
+                      搜频道
+                    </button>
                   </div>
                 </div>
+
+                {cwShowSearch && (
+                  <div className="px-5 py-2 bg-[#F8FAFC] border-b border-slate-200 flex items-center gap-2 shrink-0">
+                    <Search className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                    <input
+                      type="text"
+                      value={cwSearchQuery}
+                      onChange={(e) => setCwSearchQuery(e.target.value)}
+                      placeholder="搜索本频道发言记录…"
+                      autoFocus
+                      className="flex-1 bg-transparent text-xs focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCwSearchQuery('');
+                        setCwShowSearch(false);
+                      }}
+                      className="text-slate-400 hover:text-slate-700"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
 
                 {/* Group Chat Executive Summary & Contribution Stats Dashboard */}
                 {showStatsPanel && groupStats && groupStats.totalTurns > 0 && (
@@ -964,55 +1215,107 @@ export function CollabWorkflowView({
                   </div>
                 )}
 
-                {/* Messages */}
-                <div className="flex-1 p-5 space-y-4 max-h-[460px] overflow-y-auto">
-                  {activeSession.messages.length === 0 ? (
-                    <p className="text-sm text-slate-500 py-6 text-center">
-                      在下方输入本轮创作目标，各位不同性格的智能体将实时流式互动并自动生成汇报统计。
-                    </p>
-                  ) : (
-                    activeSession.messages.map((msg) => {
-                      const ag = agents.find((a) => a.id === msg.agentId);
-                      const isUser = msg.senderType === 'user';
-                      const pMeta = msg.personality ? getPersonalityMeta(msg.personality as AgentPersonality) : null;
-                      const tMeta = msg.thinkingStyle ? getThinkingStyleMeta(msg.thinkingStyle as AgentThinkingStyle) : null;
+                {/* Messages (Discord-style internal scrollable pane) */}
+                <div
+                  ref={coworkScrollRef}
+                  onScroll={(e) => {
+                    const el = e.currentTarget;
+                    const atBottom = isNearBottom(el.scrollHeight, el.scrollTop, el.clientHeight);
+                    setCwNearBottom(atBottom);
+                    if (atBottom && cwUnreadCount > 0) setCwUnreadCount(0);
+                  }}
+                  className="flex-1 p-5 space-y-4 overflow-y-auto"
+                >
+                  {(() => {
+                    const filtered = filterChatMessages(activeSession.messages, cwSearchQuery);
+                    const { visible, hiddenCount } = sliceVisibleChatWindow(
+                      filtered,
+                      cwSearchQuery.trim() ? filtered.length || 1 : cwVisibleCount
+                    );
+                    if (filtered.length === 0) {
                       return (
-                        <div key={msg.id} className="flex items-start gap-3">
-                          {isUser ? (
-                            <div className="w-8 h-8 rounded-full bg-slate-900 text-white text-xs font-semibold flex items-center justify-center shrink-0">
-                              我
-                            </div>
-                          ) : (
-                            <AgentAvatar src={ag?.avatar} name={msg.senderName} size="sm" />
-                          )}
-                          <div className="flex-1 min-w-0">
-                            <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                              <span className="font-semibold text-slate-900">{msg.senderName}</span>
-                              <span className="text-slate-400">{msg.senderRole}</span>
-                              {pMeta && (
-                                <span className={`text-[10px] px-1.5 py-0.5 rounded border ${pMeta.chipClass}`}>
-                                  {pMeta.emoji} {pMeta.label}
-                                </span>
-                              )}
-                              {tMeta && (
-                                <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">
-                                  {tMeta.shortLabel}
-                                </span>
-                              )}
-                              {msg.durationMs ? (
-                                <span className="text-[10px] text-slate-400 font-mono">
-                                  {(msg.durationMs / 1000).toFixed(1)}s · ≈{msg.approxTokens || 0}tok
-                                </span>
-                              ) : null}
-                            </div>
-                            <div className="mt-1.5 p-3.5 rounded-xl bg-[#F8FAFC] border border-slate-200">
-                              <MarkdownView content={msg.content} />
-                            </div>
-                          </div>
-                        </div>
+                        <p className="text-sm text-slate-500 py-6 text-center">
+                          {cwSearchQuery.trim()
+                            ? `未找到包含「${cwSearchQuery}」的频道消息。`
+                            : '在下方输入本轮创作目标，各位不同性格的智能体将实时流式互动并自动生成汇报统计。'}
+                        </p>
                       );
-                    })
-                  )}
+                    }
+                    return (
+                      <>
+                        {hiddenCount > 0 && !cwSearchQuery.trim() && (
+                          <div className="flex justify-center">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const el = coworkScrollRef.current;
+                                const prevH = el?.scrollHeight || 0;
+                                setCwVisibleCount((c) => c + 30);
+                                window.requestAnimationFrame(() => {
+                                  if (el) el.scrollTop += el.scrollHeight - prevH;
+                                });
+                              }}
+                              className="px-3 py-1 text-xs font-medium text-slate-600 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-full"
+                            >
+                              ↑ 加载更早消息（还有 {hiddenCount} 条）
+                            </button>
+                          </div>
+                        )}
+                        {visible.map((msg, idx) => {
+                          const ag = agents.find((a) => a.id === msg.agentId);
+                          const isUser = msg.senderType === 'user';
+                          const pMeta = msg.personality ? getPersonalityMeta(msg.personality as AgentPersonality) : null;
+                          const tMeta = msg.thinkingStyle ? getThinkingStyleMeta(msg.thinkingStyle as AgentThinkingStyle) : null;
+                          const dLabel = formatChatDateDivider(msg.timestamp);
+                          const prevDLabel = idx > 0 ? formatChatDateDivider(visible[idx - 1].timestamp) : '';
+                          return (
+                            <div key={msg.turnId || msg.id} className="space-y-3">
+                              {(idx === 0 || dLabel !== prevDLabel) && (
+                                <div className="flex items-center gap-3 select-none">
+                                  <div className="h-px flex-1 bg-slate-200/80" />
+                                  <span className="text-[10px] font-medium text-slate-400">{dLabel}</span>
+                                  <div className="h-px flex-1 bg-slate-200/80" />
+                                </div>
+                              )}
+                              <div className="flex items-start gap-3">
+                                {isUser ? (
+                                  <div className="w-8 h-8 rounded-full bg-slate-900 text-white text-xs font-semibold flex items-center justify-center shrink-0">
+                                    我
+                                  </div>
+                                ) : (
+                                  <AgentAvatar src={ag?.avatar} name={msg.senderName} fruitSpecies={ag?.fruitSpecies} size="sm" />
+                                )}
+                                <div className="flex-1 min-w-0">
+                                  <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                                    <span className="font-semibold text-slate-900">{msg.senderName}</span>
+                                    <span className="text-slate-400">{msg.senderRole}</span>
+                                    {pMeta && (
+                                      <span className={`text-[10px] px-1.5 py-0.5 rounded border ${pMeta.chipClass}`}>
+                                        {pMeta.emoji} {pMeta.label}
+                                      </span>
+                                    )}
+                                    {tMeta && (
+                                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">
+                                        {tMeta.shortLabel}
+                                      </span>
+                                    )}
+                                    {msg.durationMs ? (
+                                      <span className="text-[10px] text-slate-400 font-mono">
+                                        {(msg.durationMs / 1000).toFixed(1)}s · ≈{msg.approxTokens || 0}tok
+                                      </span>
+                                    ) : null}
+                                  </div>
+                                  <div className="mt-1.5 p-3.5 rounded-xl bg-[#F8FAFC] border border-slate-200">
+                                    <MarkdownView content={msg.content} />
+                                  </div>
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </>
+                    );
+                  })()}
 
                   {coworkRunning && liveProgress && (
                     <div className="p-4 rounded-xl bg-[#EFF6FF] border border-[#BFDBFE] space-y-2">
@@ -1035,10 +1338,29 @@ export function CollabWorkflowView({
                   )}
                 </div>
 
-                {/* Goal Input */}
+                {/* Floating Discord-style Jump-to-Latest Pill */}
+                {!cwNearBottom && (
+                  <div className="pointer-events-none relative h-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const el = coworkScrollRef.current;
+                        if (el) el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+                        setCwNearBottom(true);
+                        setCwUnreadCount(0);
+                      }}
+                      className="pointer-events-auto absolute bottom-3 left-1/2 -translate-x-1/2 z-20 inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-slate-900/92 hover:bg-slate-800 backdrop-blur-md rounded-full shadow-md"
+                    >
+                      <ArrowDown className="w-3.5 h-3.5" />
+                      {cwUnreadCount > 0 ? `有 ${cwUnreadCount} 条新消息 · 跳回最新` : '正在看历史 · 跳回最新'}
+                    </button>
+                  </div>
+                )}
+
+                {/* Goal Input (permanently pinned) */}
                 <form
                   onSubmit={handleRunCowork}
-                  className="p-4 border-t border-slate-200 flex items-center gap-2 bg-white"
+                  className="shrink-0 p-4 border-t border-slate-200 flex items-center gap-2 bg-white"
                 >
                   <label htmlFor="cowork-prompt-input" className="sr-only">
                     输入结伴协作任务目标
@@ -1628,6 +1950,39 @@ export function CollabWorkflowView({
           </div>
         </section>
       )}
+
+      <BattleReportCardModal
+        report={activeReportModal}
+        onClose={() => setActiveReportModal(null)}
+        onTogglePin={async (rep) => {
+          const res = await updateBattleReport(rep.id, { pinned: !rep.pinned }).catch(() => null);
+          if (res) {
+            setBattleReports(res.reports);
+            setActiveReportModal(res.report);
+          }
+        }}
+        onDelete={async (id) => {
+          const res = await deleteBattleReport(id).catch(() => null);
+          if (res) setBattleReports(res.reports);
+          else setBattleReports((prev) => prev.filter((r) => r.id !== id));
+          setActiveReportModal(null);
+          flashToast('已删除战报卡片');
+        }}
+        onFollowUp={(rep) => {
+          setCoworkPrompt(`基于战报「${rep.topic}」的结论继续深挖：请给出今天立刻可执行的第 1 步与验收指标。`);
+          setSubTab('cowork');
+          flashToast('已填入追问目标，点击「启动群聊」继续！');
+        }}
+        onReuseSquad={async (rep) => {
+          setSceneTemplate(rep.sceneTemplate);
+          const ids = rep.participants.map((p) => p.agentId).filter((id) => agents.some((a) => a.id === id));
+          if (activeSession && ids.length > 0) {
+            await onUpdateCowork(activeSession.id, { participantAgentIds: ids });
+          }
+          setSubTab('cowork');
+          flashToast(`已一键恢复「${rep.topic}」的水果战队与 3D 场景`);
+        }}
+      />
     </div>
   );
 }

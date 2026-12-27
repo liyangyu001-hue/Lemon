@@ -159,6 +159,42 @@ export interface ScheduleEvent {
   updatedAt: string;
 }
 
+export type StudioSceneTemplate = 'warm' | 'cyber' | 'garden' | 'gallery' | 'pixel';
+export type AgentModelArchetype =
+  | 'fruit_mascot'
+  | 'cyber_bot'
+  | 'pixel_voxel'
+  | 'studio_cat'
+  | 'astronaut';
+export type AgentActionState =
+  | 'idle'
+  | 'walking'
+  | 'typing'
+  | 'thinking'
+  | 'talking'
+  | 'celebrating'
+  | 'slacking';
+export type AgentExpression =
+  | 'calm'
+  | 'focused'
+  | 'thinking'
+  | 'happy'
+  | 'excited'
+  | 'slacking';
+export type AgentThinkingStyle =
+  | 'first_principles'
+  | 'user_empathy'
+  | 'systems_arch'
+  | 'creative_spark'
+  | 'ops_rigor';
+export type AgentPersonality =
+  | 'meticulous'
+  | 'optimistic'
+  | 'money_hungry'
+  | 'workaholic'
+  | 'lazy_slacker'
+  | 'clever_slacker';
+
 export interface AgentConfig {
   id: string;
   ownerId: string;
@@ -172,6 +208,14 @@ export interface AgentConfig {
   heartbeatSchedule: string;
   monthlyBudget: number;
   status: AgentStatus;
+  modelArchetype?: AgentModelArchetype;
+  accentColor?: string;
+  thinkingStyle?: AgentThinkingStyle;
+  personality?: AgentPersonality;
+  personalityNote?: string;
+  providerId?: string;
+  modelId?: string;
+  temperature?: number;
   createdAt: string;
   updatedAt: string;
 }
@@ -218,6 +262,12 @@ export interface CoworkMessage {
   senderName: string;
   senderRole: string;
   content: string;
+  durationMs?: number;
+  approxTokens?: number;
+  thinkingStyle?: string;
+  personality?: string;
+  usedProvider?: string;
+  usedModel?: string;
   timestamp: string;
 }
 

@@ -3,9 +3,11 @@ import {
   BookmarkPlus,
   Building2,
   Check,
+  Copy,
   Cpu,
   Edit3,
   FolderOpen,
+  KeyRound,
   Play,
   Plus,
   Sparkles,
@@ -22,6 +24,18 @@ import {
   saveAgentWorkspaceFile,
   type HiveProviderInfo,
 } from '../lib/apiClient';
+import { ROLE_TEMPLATES, type RoleTemplateDef } from '../config/roleTemplates';
+import {
+  AGENT_MODEL_ARCHETYPES,
+  AGENT_PERSONALITIES,
+  AGENT_THINKING_STYLES,
+  getModelArchetypeMeta,
+  getPersonalityMeta,
+  getThinkingStyleMeta,
+  resolveAgentArchetype,
+  resolveAgentPersonality,
+  resolveAgentThinkingStyle,
+} from '../utils/studio3dLogic';
 import {
   buildOrgTree,
   canTransitionTaskStatus,
@@ -32,7 +46,10 @@ import {
 } from '../utils/workspaceLogic';
 import type {
   AgentConfig,
+  AgentModelArchetype,
+  AgentPersonality,
   AgentStatus,
+  AgentThinkingStyle,
   CompanyTask,
   Note,
   PriorityLevel,
@@ -153,7 +170,18 @@ export function CompanyView({
   const [agentHeartbeat, setAgentHeartbeat] = useState('每 4 小时巡检');
   const [agentBudget, setAgentBudget] = useState('600');
   const [agentPrompt, setAgentPrompt] = useState('');
+  const [agentArchetype, setAgentArchetype] = useState<AgentModelArchetype>('cyber_bot');
+  const [agentPersonality, setAgentPersonality] = useState<AgentPersonality>('clever_slacker');
+  const [agentPersonalityNote, setAgentPersonalityNote] = useState('');
+  const [agentThinking, setAgentThinking] = useState<AgentThinkingStyle>('creative_spark');
+  const [agentAccent, setAgentAccent] = useState('#8b5cf6');
+  const [agentTemp, setAgentTemp] = useState('0.6');
+  const [agentProvider, setAgentProvider] = useState('');
   const [agentError, setAgentError] = useState<string | null>(null);
+  const configuredProviders = useMemo(
+    () => hiveProviders.filter((p) => p.configured),
+    [hiveProviders]
+  );
 
   // Task creation & execution
   const [taskFilter, setTaskFilter] = useState<'all' | TaskStatus>('all');
@@ -214,6 +242,9 @@ export function CompanyView({
       .filter(Boolean)
       .slice(0, 10);
 
+    const chosenProvider = agentProvider || configuredProviders[0]?.id || undefined;
+    const chosenProviderObj = hiveProviders.find((p) => p.id === chosenProvider);
+
     await onCreateAgent({
       name: agentName.trim(),
       role: agentRole.trim(),
@@ -225,13 +256,76 @@ export function CompanyView({
       heartbeatSchedule: agentHeartbeat.trim() || '每日 09:00',
       monthlyBudget: parsedBudget,
       status: 'active',
+      modelArchetype: agentArchetype,
+      personality: agentPersonality,
+      personalityNote: agentPersonalityNote.trim() || undefined,
+      thinkingStyle: agentThinking,
+      accentColor: agentAccent,
+      providerId: chosenProvider,
+      modelId: chosenProviderObj?.defaultModel,
+      temperature: Math.max(0, Math.min(1.5, Number(agentTemp) || 0.5)),
     });
 
     setAgentName('');
     setAgentRole('');
     setAgentPrompt('');
+    setAgentPersonalityNote('');
     setShowAgentForm(false);
-    flashToast(`已招募智能体：${agentName.trim()}`);
+    flashToast(`已招募新角色：${agentName.trim()}（${getPersonalityMeta(agentPersonality).label}）`);
+  };
+
+  const handleHireFromTemplate = async (tpl: RoleTemplateDef) => {
+    const existingCount = agents.filter((a) => a.name.startsWith(tpl.name)).length;
+    const finalName = existingCount > 0 ? `${tpl.name} #${existingCount + 1}` : tpl.name;
+    const defaultProvider = configuredProviders[0];
+    await onCreateAgent({
+      name: finalName,
+      role: tpl.role,
+      department: tpl.department,
+      managerId: agents[0]?.id || '',
+      avatar: '',
+      systemPrompt: tpl.systemPrompt,
+      skills: tpl.skills,
+      heartbeatSchedule: '按群聊指令触发',
+      monthlyBudget: 400,
+      status: 'active',
+      modelArchetype: tpl.modelArchetype,
+      accentColor: tpl.accentColor,
+      thinkingStyle: tpl.thinkingStyle,
+      personality: tpl.personality,
+      personalityNote: tpl.personalityNote,
+      providerId: defaultProvider?.id,
+      modelId: defaultProvider?.defaultModel,
+      temperature: tpl.temperature,
+    });
+    flashToast(`已秒招「${finalName}」入职（共享 ${defaultProvider?.vendor || 'AI'} Key）`);
+  };
+
+  const handleCloneAgent = async (source: AgentConfig) => {
+    const baseName = source.name.replace(/\s*#?\d+$/, '').trim();
+    const copyCount = agents.filter((a) => a.name.startsWith(baseName)).length + 1;
+    const nextName = `${baseName} 分身${copyCount}`;
+    await onCreateAgent({
+      name: nextName,
+      role: source.role,
+      department: source.department,
+      managerId: source.managerId,
+      avatar: source.avatar,
+      systemPrompt: source.systemPrompt,
+      skills: [...source.skills],
+      heartbeatSchedule: source.heartbeatSchedule,
+      monthlyBudget: source.monthlyBudget,
+      status: 'active',
+      modelArchetype: source.modelArchetype,
+      accentColor: source.accentColor,
+      thinkingStyle: source.thinkingStyle,
+      personality: source.personality,
+      personalityNote: source.personalityNote,
+      providerId: source.providerId || configuredProviders[0]?.id,
+      modelId: source.modelId || configuredProviders[0]?.defaultModel,
+      temperature: source.temperature,
+    });
+    flashToast(`已克隆多开「${nextName}」（共享同一 API Key，可在下方改性格！）`);
   };
 
   const handleAutoAssign = async () => {
@@ -295,7 +389,15 @@ export function CompanyView({
     setRunningTaskId(task.id);
     try {
       await onUpdateTask(task.id, { status: 'in_progress' });
-      const binding = hiveBindings[agent.id] || { providerId: 'gemini', modelId: 'gemini-helium' };
+      const fallbackProvider = configuredProviders[0];
+      const binding =
+        hiveBindings[agent.id] ||
+        (agent.providerId
+          ? { providerId: agent.providerId, modelId: agent.modelId || '' }
+          : {
+              providerId: fallbackProvider?.id || 'deepseek',
+              modelId: fallbackProvider?.defaultModel || 'deepseek-chat',
+            });
       const res = await runCompanyAgentTask({
         agent: {
           id: agent.id,
@@ -304,6 +406,10 @@ export function CompanyView({
           department: agent.department,
           systemPrompt: agent.systemPrompt,
           skills: agent.skills,
+          personality: agent.personality,
+          personalityNote: agent.personalityNote,
+          thinkingStyle: agent.thinkingStyle,
+          temperature: agent.temperature,
         },
         task: {
           title: task.title,
@@ -335,90 +441,168 @@ export function CompanyView({
     const assignedCount = tasks.filter(
       (t) => t.assigneeAgentId === agent.id && t.status !== 'completed' && t.status !== 'archived'
     ).length;
+    const pMeta = getPersonalityMeta(resolveAgentPersonality(agent, depth));
+    const tMeta = getThinkingStyleMeta(resolveAgentThinkingStyle(agent, depth));
+    const mMeta = getModelArchetypeMeta(resolveAgentArchetype(agent, depth));
 
     return (
       <div key={agent.id} className={depth > 0 ? 'pl-5 sm:pl-8 mt-3 border-l border-slate-200' : ''}>
-        <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div className="flex items-start gap-3.5 min-w-0">
-            <AgentAvatar src={agent.avatar} name={agent.name} size="lg" />
-            <div className="min-w-0 space-y-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <h4 className="text-sm font-semibold text-slate-900">{agent.name}</h4>
-                <span className="text-xs text-slate-500">{agent.role}</span>
+        <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-col gap-3">
+          <div className="flex flex-col md:flex-row md:items-start justify-between gap-3">
+            <div className="flex items-start gap-3.5 min-w-0">
+              <AgentAvatar src={agent.avatar} name={agent.name} size="lg" />
+              <div className="min-w-0 space-y-1">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <h4 className="text-sm font-semibold text-slate-900">{agent.name}</h4>
+                  <span className="text-xs text-slate-500">{agent.role}</span>
+                  <span className={`text-[10px] px-1.5 py-0.5 rounded border font-medium ${pMeta.chipClass}`}>
+                    {pMeta.emoji} {pMeta.label}
+                  </span>
+                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">
+                    {tMeta.shortLabel}
+                  </span>
+                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200">
+                    3D: {mMeta.label}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                  <span>{agent.department}</span>
+                  <span aria-hidden="true">·</span>
+                  <span className="font-mono tabular-nums">预算 ¥{agent.monthlyBudget}/月</span>
+                  <span aria-hidden="true">·</span>
+                  <span
+                    className={
+                      agent.status === 'active'
+                        ? 'text-emerald-700 font-medium'
+                        : agent.status === 'paused'
+                          ? 'text-amber-700'
+                          : 'text-slate-500'
+                    }
+                  >
+                    {AGENT_STATUS_LABELS[agent.status]}
+                  </span>
+                </div>
+                <p className="text-xs text-slate-600 leading-relaxed line-clamp-2">
+                  {agent.systemPrompt}
+                </p>
+                <p className="text-[11px] text-slate-400">
+                  擅长：{agent.skills.join(' / ')} · 待办 {assignedCount} 项
+                </p>
               </div>
-              <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
-                <span>{agent.department}</span>
-                <span aria-hidden="true">·</span>
-                <span>巡检：{agent.heartbeatSchedule}</span>
-                <span aria-hidden="true">·</span>
-                <span className="font-mono tabular-nums">预算 ¥{agent.monthlyBudget}/月</span>
-                <span aria-hidden="true">·</span>
-                <span
-                  className={
-                    agent.status === 'active'
-                      ? 'text-emerald-700 font-medium'
-                      : agent.status === 'paused'
-                      ? 'text-amber-700'
-                      : 'text-slate-500'
-                  }
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5 shrink-0 self-end md:self-start">
+              <button
+                type="button"
+                onClick={() => void handleCloneAgent(agent)}
+                title="克隆多开（共享同一个 API Key）"
+                className="inline-flex items-center gap-1 min-h-[34px] px-2.5 py-1 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg transition-colors whitespace-nowrap"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                克隆多开
+              </button>
+              <button
+                type="button"
+                onClick={() => openAgentSpace(agent.id)}
+                className="inline-flex items-center gap-1 min-h-[34px] px-2.5 py-1 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-lg transition-colors whitespace-nowrap"
+              >
+                <FolderOpen className="w-3.5 h-3.5" />
+                空间
+              </button>
+              {agents.length > 1 && (
+                <button
+                  type="button"
+                  aria-label={`移除智能体 ${agent.name}`}
+                  onClick={() => void onDeleteAgent(agent.id)}
+                  className="min-w-[34px] min-h-[34px] flex items-center justify-center text-slate-400 hover:text-red-600 rounded-lg border border-slate-200 hover:bg-red-50 transition-colors"
                 >
-                  {AGENT_STATUS_LABELS[agent.status]}
-                </span>
-              </div>
-              <p className="text-xs text-slate-600 leading-relaxed line-clamp-2">
-                {agent.systemPrompt}
-              </p>
-              <p className="text-[11px] text-slate-400">
-                擅长：{agent.skills.join(' / ')} · 当前待办 {assignedCount} 项
-              </p>
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              )}
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0 self-end md:self-center">
+          {/* Inline Personality / 3D Model / Thinking / Shared Engine Controls */}
+          <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">
+            <select
+              aria-label={`调整 ${agent.name} 性格预设`}
+              value={agent.personality || resolveAgentPersonality(agent, depth)}
+              onChange={(e) => {
+                const nextP = e.target.value as AgentPersonality;
+                void onUpdateAgent(agent.id, { personality: nextP });
+                flashToast(`${agent.name} 性格已切换为「${getPersonalityMeta(nextP).label}」`);
+              }}
+              className="min-h-[32px] px-2 py-1 text-[11px] bg-[#F8FAFC] border border-slate-200 rounded-lg text-slate-700"
+            >
+              {AGENT_PERSONALITIES.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.emoji} {p.label}（{p.badge}）
+                </option>
+              ))}
+            </select>
+
+            <select
+              aria-label={`调整 ${agent.name} 3D 角色模型`}
+              value={agent.modelArchetype || resolveAgentArchetype(agent, depth)}
+              onChange={(e) => {
+                void onUpdateAgent(agent.id, { modelArchetype: e.target.value as AgentModelArchetype });
+              }}
+              className="min-h-[32px] px-2 py-1 text-[11px] bg-[#F8FAFC] border border-slate-200 rounded-lg text-slate-700"
+            >
+              {AGENT_MODEL_ARCHETYPES.map((m) => (
+                <option key={m.id} value={m.id}>
+                  模型：{m.label}
+                </option>
+              ))}
+            </select>
+
+            <select
+              aria-label={`调整 ${agent.name} 思考方式`}
+              value={agent.thinkingStyle || resolveAgentThinkingStyle(agent, depth)}
+              onChange={(e) => {
+                void onUpdateAgent(agent.id, { thinkingStyle: e.target.value as AgentThinkingStyle });
+              }}
+              className="min-h-[32px] px-2 py-1 text-[11px] bg-[#F8FAFC] border border-slate-200 rounded-lg text-slate-700"
+            >
+              {AGENT_THINKING_STYLES.map((t) => (
+                <option key={t.id} value={t.id}>
+                  思考：{t.label}
+                </option>
+              ))}
+            </select>
+
             {hiveProviders.length > 0 && (
               <select
                 aria-label={`为 ${agent.name} 绑定蜂巢模型通道`}
-                value={hiveBindings[agent.id]?.providerId || 'gemini'}
-                onChange={(e) => updateHiveBinding(agent.id, e.target.value)}
-                className="min-h-[36px] max-w-full sm:max-w-[230px] px-2.5 py-1 text-xs bg-[#EFF6FF] border border-[#BFDBFE] rounded-lg text-[#1D4ED8] font-medium"
+                value={hiveBindings[agent.id]?.providerId || agent.providerId || configuredProviders[0]?.id || 'deepseek'}
+                onChange={(e) => {
+                  const pid = e.target.value;
+                  const pObj = hiveProviders.find((p) => p.id === pid);
+                  updateHiveBinding(agent.id, pid, pObj?.defaultModel);
+                  void onUpdateAgent(agent.id, { providerId: pid, modelId: pObj?.defaultModel });
+                }}
+                className="min-h-[32px] px-2 py-1 text-[11px] bg-[#EFF6FF] border border-[#BFDBFE] rounded-lg text-[#1D4ED8] font-medium"
               >
                 {hiveProviders.map((p) => (
                   <option key={p.id} value={p.id}>
-                    {p.vendor} · {p.defaultModel}{p.configured ? '' : ' (待配Key)'}
+                    {p.vendor} · {p.defaultModel}{p.configured ? ' (已就绪)' : ' (待配Key)'}
                   </option>
                 ))}
               </select>
             )}
+
             <select
               aria-label={`调整 ${agent.name} 的工作状态`}
               value={agent.status}
               onChange={(e) =>
                 void onUpdateAgent(agent.id, { status: e.target.value as AgentStatus })
               }
-              className="min-h-[36px] px-2.5 py-1 text-xs bg-[#F8FAFC] border border-slate-200 rounded-lg text-slate-700"
+              className="min-h-[32px] px-2 py-1 text-[11px] bg-[#F8FAFC] border border-slate-200 rounded-lg text-slate-700"
             >
               <option value="active">在岗运行</option>
               <option value="idle">待命</option>
               <option value="paused">已暂停</option>
             </select>
-            <button
-              type="button"
-              onClick={() => openAgentSpace(agent.id)}
-              className="inline-flex items-center gap-1 min-h-[36px] px-2.5 py-1 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-lg transition-colors whitespace-nowrap"
-            >
-              <FolderOpen className="w-3.5 h-3.5" />
-              专属空间
-            </button>
-            {agents.length > 1 && (
-              <button
-                type="button"
-                aria-label={`移除智能体 ${agent.name}`}
-                onClick={() => void onDeleteAgent(agent.id)}
-                className="min-w-[36px] min-h-[36px] flex items-center justify-center text-slate-400 hover:text-red-600 rounded-lg border border-slate-200 hover:bg-red-50 transition-colors"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-              </button>
-            )}
           </div>
         </div>
 
@@ -764,6 +948,114 @@ export function CompanyView({
                     className="w-full p-3 text-sm bg-[#F8FAFC] border border-slate-200 rounded-lg"
                   />
                 </div>
+                <div>
+                  <label htmlFor="agent-personality" className="block text-xs font-medium text-slate-600 mb-1">
+                    性格预设（影响语气、辩论风格与 3D 动作）
+                  </label>
+                  <select
+                    id="agent-personality"
+                    value={agentPersonality}
+                    onChange={(e) => setAgentPersonality(e.target.value as AgentPersonality)}
+                    className="w-full min-h-[40px] px-3 py-2 text-sm bg-[#F8FAFC] border border-slate-200 rounded-lg"
+                  >
+                    {AGENT_PERSONALITIES.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.emoji} {p.label} — {p.description}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label htmlFor="agent-archetype" className="block text-xs font-medium text-slate-600 mb-1">
+                    3D 独立角色模型
+                  </label>
+                  <select
+                    id="agent-archetype"
+                    value={agentArchetype}
+                    onChange={(e) => setAgentArchetype(e.target.value as AgentModelArchetype)}
+                    className="w-full min-h-[40px] px-3 py-2 text-sm bg-[#F8FAFC] border border-slate-200 rounded-lg"
+                  >
+                    {AGENT_MODEL_ARCHETYPES.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.label}（{m.description}）
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label htmlFor="agent-thinking" className="block text-xs font-medium text-slate-600 mb-1">
+                    思考方式
+                  </label>
+                  <select
+                    id="agent-thinking"
+                    value={agentThinking}
+                    onChange={(e) => setAgentThinking(e.target.value as AgentThinkingStyle)}
+                    className="w-full min-h-[40px] px-3 py-2 text-sm bg-[#F8FAFC] border border-slate-200 rounded-lg"
+                  >
+                    {AGENT_THINKING_STYLES.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.label}（{t.shortLabel}）
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label htmlFor="agent-provider" className="block text-xs font-medium text-slate-600 mb-1">
+                      共享模型通道
+                    </label>
+                    <select
+                      id="agent-provider"
+                      value={agentProvider}
+                      onChange={(e) => setAgentProvider(e.target.value)}
+                      className="w-full min-h-[40px] px-2.5 py-2 text-xs bg-[#F8FAFC] border border-slate-200 rounded-lg"
+                    >
+                      <option value="">自动复用已就绪 Key</option>
+                      {hiveProviders.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.vendor}{p.configured ? ' (已就绪)' : ' (未配)'}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label htmlFor="agent-temp" className="block text-xs font-medium text-slate-600 mb-1">
+                      代表色 / 创意度
+                    </label>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="color"
+                        aria-label="角色代表色"
+                        value={agentAccent}
+                        onChange={(e) => setAgentAccent(e.target.value)}
+                        className="w-10 h-10 p-0.5 border border-slate-200 rounded-lg bg-white shrink-0"
+                      />
+                      <input
+                        id="agent-temp"
+                        type="number"
+                        step="0.1"
+                        min="0"
+                        max="1.5"
+                        value={agentTemp}
+                        onChange={(e) => setAgentTemp(e.target.value)}
+                        className="w-full min-h-[40px] px-2 py-2 text-xs font-mono bg-[#F8FAFC] border border-slate-200 rounded-lg"
+                      />
+                    </div>
+                  </div>
+                </div>
+                <div className="md:col-span-2">
+                  <label htmlFor="agent-personality-note" className="block text-xs font-medium text-slate-600 mb-1">
+                    自定义个性补充（可选）
+                  </label>
+                  <input
+                    id="agent-personality-note"
+                    type="text"
+                    value={agentPersonalityNote}
+                    onChange={(e) => setAgentPersonalityNote(e.target.value)}
+                    placeholder="例如：说话爱带口头禅、喝冰美式时点子最灵、算账特别狠..."
+                    className="w-full min-h-[40px] px-3 py-2 text-sm bg-[#F8FAFC] border border-slate-200 rounded-lg"
+                  />
+                </div>
               </div>
 
               <div className="flex justify-end gap-2">
@@ -783,6 +1075,47 @@ export function CompanyView({
               </div>
             </form>
           )}
+
+          {/* Shared API Key Pool Banner + 1-Click Role Template Gallery */}
+          <div className="bg-gradient-to-r from-blue-50 via-white to-amber-50/70 border border-blue-200 rounded-xl p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs">
+                <KeyRound className="w-4 h-4 text-[#2563EB] shrink-0" />
+                <span className="font-semibold text-slate-900">1 个 API Key 共享池 · 无限多开自定义角色</span>
+                <span className="px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 font-medium">
+                  {configuredProviders.length > 0
+                    ? `${configuredProviders.map((p) => p.vendor).join(' / ')} 已就绪 · 正驱动 ${agents.length} 位员工`
+                    : '请在设置中心填入任意 1 个 Key'}
+                </span>
+              </div>
+              <span className="text-[11px] text-slate-500">点击任意模板秒招入职，或点角色卡「克隆多开」</span>
+            </div>
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
+              {ROLE_TEMPLATES.map((tpl) => {
+                const pMeta = getPersonalityMeta(tpl.personality);
+                const mMeta = getModelArchetypeMeta(tpl.modelArchetype);
+                return (
+                  <button
+                    key={tpl.id}
+                    type="button"
+                    onClick={() => void handleHireFromTemplate(tpl)}
+                    className="p-2.5 rounded-lg bg-white border border-slate-200 hover:border-[#2563EB] text-left transition-all"
+                  >
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="text-xs font-semibold text-slate-900 truncate">
+                        {pMeta.emoji} {tpl.name}
+                      </span>
+                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 shrink-0">
+                        + 招
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-600 truncate mt-0.5">{tpl.role} · {mMeta.label}</p>
+                    <p className="text-[10px] text-slate-400 truncate mt-0.5">{tpl.tagline}</p>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
 
           <div className="space-y-3">{orgTree.map((node) => renderOrgNode(node, 0))}</div>
         </section>

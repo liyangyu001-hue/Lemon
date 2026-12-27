@@ -29,6 +29,8 @@ import type {
   ReconciledMachineRelease,
 } from '../utils/clusterReleaseLogic';
 
+import type { GroupChatStats } from '../utils/studio3dLogic';
+
 export interface WorkspaceContextPayload {
   companyName: string;
   companyMission: string;
@@ -112,7 +114,18 @@ export async function sendMuseChat(params: {
   history: Array<{ role: 'user' | 'assistant'; content: string }>;
   context: WorkspaceContextPayload;
   targetAgentId?: string;
-  targetAgent?: { name?: string; role?: string; department?: string; systemPrompt?: string };
+  targetAgent?: {
+    name?: string;
+    role?: string;
+    department?: string;
+    systemPrompt?: string;
+    personality?: string;
+    personalityNote?: string;
+    thinkingStyle?: string;
+    providerId?: string;
+    modelId?: string;
+    temperature?: number;
+  };
 }): Promise<{ reply: string; usedProviderId?: string; usedProvider?: string; usedModel?: string }> {
   return postJson('/api/ai/chat', params);
 }
@@ -132,7 +145,18 @@ export async function streamMuseChat(
     history: Array<{ role: 'user' | 'assistant'; content: string }>;
     context: WorkspaceContextPayload;
     targetAgentId?: string;
-    targetAgent?: { name?: string; role?: string; department?: string; systemPrompt?: string };
+    targetAgent?: {
+      name?: string;
+      role?: string;
+      department?: string;
+      systemPrompt?: string;
+      personality?: string;
+      personalityNote?: string;
+      thinkingStyle?: string;
+      providerId?: string;
+      modelId?: string;
+      temperature?: number;
+    };
   },
   onEvent: (evt: StreamChatEvent) => void,
   signal?: AbortSignal
@@ -234,7 +258,13 @@ export async function fetchHiveProviders(): Promise<{ providers: HiveProviderInf
 }
 
 export async function runCompanyAgentTask(params: {
-  agent: Pick<AgentConfig, 'name' | 'role' | 'department' | 'systemPrompt' | 'skills'> & { id?: string };
+  agent: Pick<AgentConfig, 'name' | 'role' | 'department' | 'systemPrompt' | 'skills'> & {
+    id?: string;
+    personality?: string;
+    personalityNote?: string;
+    thinkingStyle?: string;
+    temperature?: number;
+  };
   task: Pick<CompanyTask, 'title' | 'description' | 'priority'>;
   companyName: string;
   companyMission: string;
@@ -256,19 +286,118 @@ export async function requestAutoAssign(params: {
   return postJson('/api/ai/auto-assign', params);
 }
 
+export interface CoworkAgentPayload {
+  id: string;
+  name: string;
+  role: string;
+  department: string;
+  systemPrompt: string;
+  personality?: string;
+  personalityNote?: string;
+  thinkingStyle?: string;
+  providerId?: string;
+  modelId?: string;
+  temperature?: number;
+}
+
+export interface CoworkTurnResult {
+  agentId: string;
+  senderName: string;
+  senderRole: string;
+  content: string;
+  durationMs?: number;
+  approxTokens?: number;
+  personality?: string;
+  thinkingStyle?: string;
+  usedProvider?: string;
+  usedModel?: string;
+}
+
 export async function runCoworkTurn(params: {
   topic: string;
   mode: CoworkMode;
   prompt: string;
-  agents: Array<Pick<AgentConfig, 'id' | 'name' | 'role' | 'department' | 'systemPrompt'>>;
+  agents: CoworkAgentPayload[];
   previousMessages: Array<{ senderName: string; senderRole: string; content: string }>;
 }): Promise<{
-  turns: Array<{ agentId: string; senderName: string; senderRole: string; content: string }>;
+  turns: CoworkTurnResult[];
   summary: string;
+  stats?: GroupChatStats;
   usedProvider?: string;
   usedModel?: string;
 }> {
   return postJson('/api/ai/cowork-turn', params);
+}
+
+export interface CoworkStreamEvent {
+  type: 'step_start' | 'agent_turn' | 'synth_start' | 'done' | 'error';
+  agentId?: string;
+  senderName?: string;
+  senderRole?: string;
+  step?: number;
+  totalSteps?: number;
+  progressPct?: number;
+  action?: string;
+  expression?: string;
+  personality?: string;
+  thinkingStyle?: string;
+  activity?: string;
+  turn?: CoworkTurnResult;
+  summary?: string;
+  stats?: GroupChatStats;
+  usedProvider?: string;
+  usedModel?: string;
+  error?: string;
+}
+
+export async function streamCoworkGroupChat(
+  params: {
+    topic: string;
+    mode: CoworkMode;
+    prompt: string;
+    agents: CoworkAgentPayload[];
+    previousMessages: Array<{ senderName: string; senderRole: string; content: string }>;
+  },
+  onEvent: (evt: CoworkStreamEvent) => void,
+  signal?: AbortSignal
+): Promise<void> {
+  const res = await fetch('/api/ai/cowork-stream', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+    signal,
+  });
+  if (!res.ok || !res.body) {
+    const errData = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(errData.error || `群聊流式协作失败（HTTP ${res.status}）`);
+  }
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder('utf-8');
+  let buffer = '';
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const lines = buffer.split(/\r?\n/);
+    buffer = lines.pop() || '';
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (!line.startsWith('data:')) continue;
+      const jsonStr = line.slice(5).trim();
+      if (!jsonStr) continue;
+      try {
+        const evt = JSON.parse(jsonStr) as CoworkStreamEvent;
+        onEvent(evt);
+        if (evt.type === 'error') {
+          throw new Error(evt.error || '群聊协作出错');
+        }
+      } catch (e) {
+        if (e instanceof Error && !e.message.includes('JSON')) {
+          throw e;
+        }
+      }
+    }
+  }
 }
 
 export async function runWorkflowStep(params: {

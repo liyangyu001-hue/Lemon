@@ -46,6 +46,11 @@ import {
   reconcileMachineVersions,
   type ClusterReleaseLedger,
 } from './src/utils/clusterReleaseLogic.ts';
+import {
+  buildPersonalityPromptBlock,
+  computeGroupChatStats,
+  estimateTokens,
+} from './src/utils/studio3dLogic.ts';
 import { sanitizeId } from './src/utils/workspaceLogic.ts';
 import type {
   AgentMemoryCategory,
@@ -480,7 +485,18 @@ export async function startLemonServer(options: LemonServerOptions = {}) {
         history?: Array<{ role: 'user' | 'assistant'; content: string }>;
         context?: ContextSummary;
         targetAgentId?: string;
-        targetAgent?: { name?: string; role?: string; department?: string; systemPrompt?: string };
+        targetAgent?: {
+          name?: string;
+          role?: string;
+          department?: string;
+          systemPrompt?: string;
+          personality?: string;
+          personalityNote?: string;
+          thinkingStyle?: string;
+          providerId?: string;
+          modelId?: string;
+          temperature?: number;
+        };
       };
       if (!message || typeof message !== 'string' || !message.trim()) {
         res.status(400).json({ error: '请输入对话内容。' });
@@ -507,9 +523,16 @@ export async function startLemonServer(options: LemonServerOptions = {}) {
           )
         : '';
 
+      const personalityBlock = buildPersonalityPromptBlock(
+        targetAgent?.personality,
+        targetAgent?.personalityNote,
+        targetAgent?.thinkingStyle
+      );
+
       const systemInstruction = targetAgentId && targetAgent?.name
         ? [
             `你是 ${targetAgent.name}（${targetAgent.department || 'AI 公司'} · ${targetAgent.role || '成员'}）。${targetAgent.systemPrompt || ''}`,
+            personalityBlock,
             spaceContext,
             '请结合用户的工作台上下文与你专属工作空间里的记忆和技能，给出简洁、专业、可直接落地的中文回复。',
           ]
@@ -517,6 +540,7 @@ export async function startLemonServer(options: LemonServerOptions = {}) {
             .join('\n\n')
         : [
             '你是 Lemon，用户的个人执行助手与 AI 公司总管。你需要结合用户的笔记、日程、公司团队、服务网关与任务上下文，给出清晰、结构化、务实且可直接执行的中文建议。回答简洁有力，善用分点与明确行动项；当涉及排期或分工时，直接指明建议的智能体或时间段。',
+            personalityBlock,
             spaceContext,
           ]
             .filter(Boolean)
@@ -531,6 +555,9 @@ export async function startLemonServer(options: LemonServerOptions = {}) {
         .join('\n\n');
 
       const result = await invokeUnifiedBrain({
+        providerId: targetAgent?.providerId,
+        modelId: targetAgent?.modelId,
+        temperature: targetAgent?.temperature,
         input: prompt,
         systemInstruction,
         thinkingLevel: 'low',
@@ -555,7 +582,18 @@ export async function startLemonServer(options: LemonServerOptions = {}) {
       history?: Array<{ role: 'user' | 'assistant'; content: string }>;
       context?: ContextSummary;
       targetAgentId?: string;
-      targetAgent?: { name?: string; role?: string; department?: string; systemPrompt?: string };
+      targetAgent?: {
+        name?: string;
+        role?: string;
+        department?: string;
+        systemPrompt?: string;
+        personality?: string;
+        personalityNote?: string;
+        thinkingStyle?: string;
+        providerId?: string;
+        modelId?: string;
+        temperature?: number;
+      };
     };
     if (!message || typeof message !== 'string' || !message.trim()) {
       res.status(400).json({ error: '请输入对话内容。' });
@@ -601,9 +639,16 @@ export async function startLemonServer(options: LemonServerOptions = {}) {
           )
         : '';
 
+      const streamPersonalityBlock = buildPersonalityPromptBlock(
+        targetAgent?.personality,
+        targetAgent?.personalityNote,
+        targetAgent?.thinkingStyle
+      );
+
       const systemInstruction = targetAgentId && targetAgent?.name
         ? [
             `你是 ${targetAgent.name}（${targetAgent.department || 'AI 公司'} · ${targetAgent.role || '成员'}）。${targetAgent.systemPrompt || ''}`,
+            streamPersonalityBlock,
             spaceContext,
             '请结合用户的工作台上下文与你专属工作空间里的记忆和技能，给出简洁、专业、可直接落地的中文回复。',
           ]
@@ -611,6 +656,7 @@ export async function startLemonServer(options: LemonServerOptions = {}) {
             .join('\n\n')
         : [
             '你是 Lemon，用户的个人执行助手与 AI 公司总管。你需要结合用户的笔记、日程、公司团队、服务网关与任务上下文，给出清晰、结构化、务实且可直接执行的中文建议。回答简洁有力，善用分点与明确行动项；当涉及排期或分工时，直接指明建议的智能体或时间段。',
+            streamPersonalityBlock,
             spaceContext,
           ]
             .filter(Boolean)
@@ -901,7 +947,18 @@ export async function startLemonServer(options: LemonServerOptions = {}) {
   app.post('/api/ai/agent-run', async (req, res) => {
     try {
       const { agent, task, companyName, companyMission, hiveBinding } = req.body as {
-        agent?: { id?: string; name: string; role: string; department: string; systemPrompt: string; skills: string[] };
+        agent?: {
+          id?: string;
+          name: string;
+          role: string;
+          department: string;
+          systemPrompt: string;
+          skills: string[];
+          personality?: string;
+          personalityNote?: string;
+          thinkingStyle?: string;
+          temperature?: number;
+        };
         task?: { title: string; description: string; priority: string };
         companyName?: string;
         companyMission?: string;
@@ -924,6 +981,12 @@ export async function startLemonServer(options: LemonServerOptions = {}) {
           )
         : '';
 
+      const agentPersonalityBlock = buildPersonalityPromptBlock(
+        agent.personality,
+        agent.personalityNote,
+        agent.thinkingStyle
+      );
+
       const result = await invokeHiveModel({
         providerId: hiveBinding?.providerId,
         modelId: hiveBinding?.modelId,
@@ -931,8 +994,9 @@ export async function startLemonServer(options: LemonServerOptions = {}) {
         systemInstruction: [
           `你是 ${agent.name}，担任 ${agent.department} 的 ${agent.role}。核心技能：${agent.skills.join('、')}。`,
           `岗位提示词：${agent.systemPrompt}`,
+          agentPersonalityBlock,
           spaceContext,
-          '请严格以该岗位的专业视角交付真实、高密度、可直接落地的结果。',
+          '请严格以该岗位的专业视角与个性风格交付真实、高密度、可直接落地的结果。',
         ]
           .filter(Boolean)
           .join('\n\n'),
@@ -995,14 +1059,26 @@ export async function startLemonServer(options: LemonServerOptions = {}) {
     }
   });
 
-  // 6. Multi-Agent Co-Work Room Relay / Debate / Pair Execution
+  // 6. Multi-Agent Co-Work Room Relay / Debate / Pair Execution (up to 12 shared-key agents + personalities + stats)
   app.post('/api/ai/cowork-turn', async (req, res) => {
     try {
       const { topic, mode = 'relay', prompt, agents = [], previousMessages = [] } = req.body as {
         topic?: string;
         mode?: 'relay' | 'debate' | 'pair';
         prompt?: string;
-        agents?: Array<{ id: string; name: string; role: string; department: string; systemPrompt: string }>;
+        agents?: Array<{
+          id: string;
+          name: string;
+          role: string;
+          department: string;
+          systemPrompt: string;
+          personality?: string;
+          personalityNote?: string;
+          thinkingStyle?: string;
+          providerId?: string;
+          modelId?: string;
+          temperature?: number;
+        }>;
         previousMessages?: Array<{ senderName: string; senderRole: string; content: string }>;
       };
       if (!prompt || agents.length === 0) {
@@ -1012,31 +1088,44 @@ export async function startLemonServer(options: LemonServerOptions = {}) {
 
       const modeDesc =
         mode === 'debate'
-          ? '多视角审辩模式：每位智能体从各自专业立场提出观点、指出前序方案的盲区与风险，并给出修正建议。'
+          ? '多视角审辩模式：每位智能体从各自专业立场与性格出发提出观点、指出前序方案的盲区与风险，并给出修正建议。'
           : mode === 'pair'
-          ? '深度结伴共创模式：像结对工作伙伴一样，前一位给出框架或初稿，后一位即时补全细节、实操方案与落地清单。'
+          ? '深度结伴共创模式：像群聊里的结对伙伴一样，前一位给出框架或初稿，后一位即时互动补全细节与创意。'
           : 'SOP 接力流水线模式（参考 MetaGPT/ChatDev）：每位智能体承接上游产出，推进到下一交付阶段。';
 
-      const transcript: Array<{ agentId: string; senderName: string; senderRole: string; content: string }> = [];
+      const transcript: Array<{
+        agentId: string;
+        senderName: string;
+        senderRole: string;
+        content: string;
+        durationMs: number;
+        approxTokens: number;
+        personality?: string;
+        thinkingStyle?: string;
+        usedProvider: string;
+        usedModel: string;
+      }> = [];
       const runningContext = previousMessages
-        .slice(-6)
+        .slice(-8)
         .map((m) => `${m.senderName}（${m.senderRole}）：${m.content}`)
         .join('\n\n');
       let lastProvider = '';
       let lastModel = '';
 
-      for (const agent of agents.slice(0, 4)) {
+      for (const agent of agents.slice(0, 12)) {
+        const startedAt = Date.now();
         const priorTurnText = transcript
+          .slice(-6)
           .map((m) => `【${m.senderName} · ${m.senderRole}】\n${m.content}`)
           .join('\n\n');
 
         const stepInput = [
-          `协作主题：${topic || '团队结伴工作'}`,
+          `协作主题：${topic || '团队群聊协作'}`,
           `协作模式：${modeDesc}`,
           runningContext ? `历史上下文：\n${runningContext}` : '',
           `用户最新目标/指令：\n${prompt}`,
-          priorTurnText ? `本轮前序同事的发言：\n${priorTurnText}` : '你是本轮首位发言人，请先确立清晰框架。',
-          '请基于你的岗位专业给出 120-260 字的紧凑高质量中文协作发言，避免重复前人已说内容，聚焦你负责的增量价值。',
+          priorTurnText ? `群聊里前序同事的发言（你可以点名回应、补充、吐槽或接力）：\n${priorTurnText}` : '你是本轮群聊首位发言人，请先确立清晰框架。',
+          '请基于你的岗位专业与鲜明性格给出 110-240 字的紧凑高质量中文群聊发言，避免复读前人观点，展现你独特的个性语气与增量价值。',
         ]
           .filter(Boolean)
           .join('\n\n');
@@ -1050,11 +1139,20 @@ export async function startLemonServer(options: LemonServerOptions = {}) {
           }),
           1200
         );
+        const personalityBlock = buildPersonalityPromptBlock(
+          agent.personality,
+          agent.personalityNote,
+          agent.thinkingStyle
+        );
 
         const turnRes = await invokeUnifiedBrain({
+          providerId: agent.providerId,
+          modelId: agent.modelId,
+          temperature: agent.temperature,
           input: stepInput,
           systemInstruction: [
-            `你正在参与一场多智能体结伴办公会议。你的身份是 ${agent.name}（${agent.department} · ${agent.role}）。${agent.systemPrompt}`,
+            `你正在参与一场多智能体鲜活群聊会议。你的身份是 ${agent.name}（${agent.department} · ${agent.role}）。${agent.systemPrompt}`,
+            personalityBlock,
             agentSpaceContext,
           ]
             .filter(Boolean)
@@ -1063,39 +1161,290 @@ export async function startLemonServer(options: LemonServerOptions = {}) {
         });
         lastProvider = turnRes.usedProvider;
         lastModel = turnRes.usedModel;
+        const text = turnRes.text || '已完成本环节协作建议。';
 
         transcript.push({
           agentId: agent.id,
           senderName: agent.name,
           senderRole: agent.role,
-          content: turnRes.text || '已完成本环节协作建议。',
+          content: text,
+          durationMs: Date.now() - startedAt,
+          approxTokens: estimateTokens(text),
+          personality: agent.personality,
+          thinkingStyle: agent.thinkingStyle,
+          usedProvider: turnRes.usedProvider,
+          usedModel: turnRes.usedModel,
         });
       }
 
       // Synthesize final collaborative deliverable
       const synthInput = [
-        `协作主题：${topic || '团队结伴工作'}`,
+        `协作主题：${topic || '团队群聊协作'}`,
         `用户目标：${prompt}`,
         '团队讨论记录：',
         ...transcript.map((t) => `### ${t.senderName}（${t.senderRole}）\n${t.content}`),
-        '请将以上团队讨论整合为一份简洁、可直接保存为知识笔记的「协作结论与行动清单」（中文 Markdown）。',
+        '请将以上团队讨论整合为一份简洁、可直接保存为知识笔记的「群聊汇报汇总与行动清单」（中文 Markdown，含共识、亮点火花、待办分工）。',
       ].join('\n\n');
 
       const synthesis = await invokeUnifiedBrain({
         input: synthInput,
-        systemInstruction: '你是 Lemon 总管，负责将多智能体协作讨论收敛为结构化共识文档与明确行动项。',
+        systemInstruction: '你是 Lemon 总管，负责将多智能体群聊讨论收敛为结构化共识文档与明确行动项。',
         thinkingLevel: 'low',
       });
+
+      const stats = computeGroupChatStats(
+        transcript.map((t) => ({
+          senderType: 'agent' as const,
+          agentId: t.agentId,
+          senderName: t.senderName,
+          senderRole: t.senderRole,
+          content: t.content,
+          durationMs: t.durationMs,
+          approxTokens: t.approxTokens,
+          personality: t.personality,
+          thinkingStyle: t.thinkingStyle,
+        }))
+      );
 
       res.json({
         turns: transcript,
         summary: synthesis.text || '',
+        stats,
         usedProvider: synthesis.usedProvider || lastProvider,
         usedModel: synthesis.usedModel || lastModel,
       });
     } catch (error) {
       const err = formatApiError(error);
       res.status(err.status).json({ error: err.message });
+    }
+  });
+
+  // 6b. Real-Time Multi-Agent Group Chat SSE Stream (Live Step / Action / Expression / Personality / Stats)
+  app.post('/api/ai/cowork-stream', async (req, res) => {
+    const { topic, mode = 'relay', prompt, agents = [], previousMessages = [] } = req.body as {
+      topic?: string;
+      mode?: 'relay' | 'debate' | 'pair';
+      prompt?: string;
+      agents?: Array<{
+        id: string;
+        name: string;
+        role: string;
+        department: string;
+        systemPrompt: string;
+        personality?: string;
+        personalityNote?: string;
+        thinkingStyle?: string;
+        providerId?: string;
+        modelId?: string;
+        temperature?: number;
+      }>;
+      previousMessages?: Array<{ senderName: string; senderRole: string; content: string }>;
+    };
+    if (!prompt || agents.length === 0) {
+      res.status(400).json({ error: '请输入协作议题并选择至少 1 位结伴智能体。' });
+      return;
+    }
+
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders?.();
+
+    const sendEvent = (payload: Record<string, unknown>) => {
+      if (!res.writableEnded) {
+        res.write(`data: ${JSON.stringify(payload)}\n\n`);
+      }
+    };
+
+    let aborted = false;
+    res.on('close', () => {
+      if (!res.writableEnded) {
+        aborted = true;
+      }
+    });
+
+    try {
+      if (!getBrainStatus().ready) {
+        sendEvent({
+          type: 'error',
+          error: '未检测到可用的 AI 密钥，请在「设置中心」填入 DeepSeek / Gemini / OpenAI 密钥或本地 Ollama 地址。',
+        });
+        return;
+      }
+
+      const selectedAgents = agents.slice(0, 12);
+      const totalSteps = selectedAgents.length + 1;
+      const modeDesc =
+        mode === 'debate'
+          ? '多视角审辩模式：请从各自专业与性格出发直接回应前序同事的观点，指出盲区或互补火花。'
+          : mode === 'pair'
+          ? '深度结伴共创模式：像群聊伙伴一样即时互动、发散灵感并补全落地细节。'
+          : 'SOP 接力流水线模式：承接前序产出推进到下一交付阶段。';
+
+      const transcript: Array<{
+        agentId: string;
+        senderName: string;
+        senderRole: string;
+        content: string;
+        durationMs: number;
+        approxTokens: number;
+        personality?: string;
+        thinkingStyle?: string;
+        usedProvider: string;
+        usedModel: string;
+      }> = [];
+      const runningContext = previousMessages
+        .slice(-8)
+        .map((m) => `${m.senderName}（${m.senderRole}）：${m.content}`)
+        .join('\n\n');
+
+      for (let i = 0; i < selectedAgents.length; i += 1) {
+        if (aborted) break;
+        const agent = selectedAgents[i];
+        const step = i + 1;
+        sendEvent({
+          type: 'step_start',
+          agentId: agent.id,
+          senderName: agent.name,
+          senderRole: agent.role,
+          step,
+          totalSteps,
+          progressPct: Math.round(((step - 0.5) / totalSteps) * 100),
+          action: 'thinking',
+          expression: 'thinking',
+          personality: agent.personality,
+          thinkingStyle: agent.thinkingStyle,
+          activity: `第 ${step}/${totalSteps} 步：${agent.name} 正在结合群聊上下文与专属记忆思考…`,
+        });
+
+        const startedAt = Date.now();
+        const priorTurnText = transcript
+          .slice(-6)
+          .map((m) => `【${m.senderName} · ${m.senderRole}】\n${m.content}`)
+          .join('\n\n');
+
+        const stepInput = [
+          `协作主题：${topic || '团队群聊协作'}`,
+          `协作模式：${modeDesc}`,
+          runningContext ? `历史上下文：\n${runningContext}` : '',
+          `用户最新目标/指令：\n${prompt}`,
+          priorTurnText ? `群聊里前序同事的发言（请自然互动、点名回应或接力补充）：\n${priorTurnText}` : '你是本轮群聊首位发言人，请先确立清晰框架。',
+          '请基于你的岗位专业与鲜明性格给出 110-240 字的紧凑高质量中文群聊发言，避免复读前人观点，展现你独特的个性语气与增量价值。',
+        ]
+          .filter(Boolean)
+          .join('\n\n');
+
+        const agentSpaceContext = buildAgentSpacePromptContext(
+          readAgentSpace(agent.id, {
+            agentId: agent.id,
+            name: agent.name,
+            role: agent.role,
+            department: agent.department,
+          }),
+          1200
+        );
+        const personalityBlock = buildPersonalityPromptBlock(
+          agent.personality,
+          agent.personalityNote,
+          agent.thinkingStyle
+        );
+
+        const turnRes = await invokeUnifiedBrain({
+          providerId: agent.providerId,
+          modelId: agent.modelId,
+          temperature: agent.temperature,
+          input: stepInput,
+          systemInstruction: [
+            `你正在参与一场多智能体鲜活群聊会议。你的身份是 ${agent.name}（${agent.department} · ${agent.role}）。${agent.systemPrompt}`,
+            personalityBlock,
+            agentSpaceContext,
+          ]
+            .filter(Boolean)
+            .join('\n\n'),
+          thinkingLevel: 'low',
+        });
+
+        if (aborted) break;
+        const durationMs = Date.now() - startedAt;
+        const content = turnRes.text || '已完成本环节协作建议。';
+        const approxTokens = estimateTokens(content);
+        const turn = {
+          agentId: agent.id,
+          senderName: agent.name,
+          senderRole: agent.role,
+          content,
+          durationMs,
+          approxTokens,
+          personality: agent.personality,
+          thinkingStyle: agent.thinkingStyle,
+          usedProvider: turnRes.usedProvider,
+          usedModel: turnRes.usedModel,
+        };
+        transcript.push(turn);
+
+        sendEvent({
+          type: 'agent_turn',
+          turn,
+          step,
+          totalSteps,
+          progressPct: Math.round((step / totalSteps) * 100),
+          action: 'talking',
+          expression: 'happy',
+          activity: `已完成发言（${(durationMs / 1000).toFixed(1)}s · ≈${approxTokens} tok）`,
+        });
+      }
+
+      if (aborted) return;
+
+      sendEvent({
+        type: 'synth_start',
+        step: totalSteps,
+        totalSteps,
+        progressPct: 92,
+        activity: `第 ${totalSteps}/${totalSteps} 步：Lemon 正在汇总全员发言、提炼行动清单与统计贡献…`,
+      });
+
+      const synthInput = [
+        `协作主题：${topic || '团队群聊协作'}`,
+        `用户目标：${prompt}`,
+        '团队群聊记录：',
+        ...transcript.map((t) => `### ${t.senderName}（${t.senderRole}）\n${t.content}`),
+        '请将以上团队群聊整合为一份简洁、可直接保存为知识笔记的「群聊汇报汇总与行动清单」（中文 Markdown，包含：①核心共识 ②性格火花与创意亮点 ③可执行分工与下一步）。',
+      ].join('\n\n');
+
+      const synthesis = await invokeUnifiedBrain({
+        input: synthInput,
+        systemInstruction: '你是 Lemon 总管，负责将多智能体群聊讨论收敛为结构化汇报总结与明确行动项。',
+        thinkingLevel: 'low',
+      });
+
+      const stats = computeGroupChatStats(
+        transcript.map((t) => ({
+          senderType: 'agent' as const,
+          agentId: t.agentId,
+          senderName: t.senderName,
+          senderRole: t.senderRole,
+          content: t.content,
+          durationMs: t.durationMs,
+          approxTokens: t.approxTokens,
+          personality: t.personality,
+          thinkingStyle: t.thinkingStyle,
+        }))
+      );
+
+      sendEvent({
+        type: 'done',
+        summary: synthesis.text || '',
+        stats,
+        usedProvider: synthesis.usedProvider,
+        usedModel: synthesis.usedModel,
+        progressPct: 100,
+      });
+    } catch (error) {
+      const err = formatApiError(error);
+      sendEvent({ type: 'error', error: err.message });
+    } finally {
+      if (!res.writableEnded) res.end();
     }
   });
 
@@ -1506,10 +1855,12 @@ export async function startLemonServer(options: LemonServerOptions = {}) {
   let releaseLedger: ClusterReleaseLedger =
     persistedCluster.releaseLedger && typeof persistedCluster.releaseLedger === 'object'
       ? {
-          ...createInitialReleaseLedger('1.0.0'),
+          ...createInitialReleaseLedger('1.1.0'),
           ...persistedCluster.releaseLedger,
+          masterVersion: '1.1.0',
+          desiredVersion: '1.1.0',
         }
-      : createInitialReleaseLedger('1.0.0');
+      : createInitialReleaseLedger('1.1.0');
 
   function saveClusterState(): void {
     try {

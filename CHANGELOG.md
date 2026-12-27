@@ -1,0 +1,24 @@
+# Changelog
+
+All notable changes to **Lemon** are documented in this file following [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
+
+## [1.1.0] - 2026-12-27
+
+### Added
+- **5 套 3D 可视化协作工作室场景**：日光创意工坊 (`warm`)、赛博算力指挥舱 (`cyber`)、露台花园咖啡厅 (`garden`)、极简美术馆画室 (`gallery`)、像素复古游戏室 (`pixel`)，每个场景含独立建筑装饰、光影与像素 Lemon 主墙徽标。
+- **5 种独立程序化 3D 角色模型**：水果萌宠 (`fruit_mascot`)、赛博机械体 (`cyber_bot`)、体素像素人 (`pixel_voxel`)、工坊灵猫 (`studio_cat`)、星际探索者 (`astronaut`)，支持动态 2D Canvas 表情切换（平静 / 专注 / 沉思 / 愉悦 / 亢奋 / 摸鱼犯困）与 7 种动作动画（待命 / 走位 / 伏案打字 / 思考星环 / 群聊发言 / 庆祝跳跃 / 咖啡摸鱼 Zzz 与 💡 灵感气泡）。
+- **6 种鲜活预设性格与 5 种思考方式**：支持 `心思缜密`、`积极乐观`、`搞钱狂魔`、`拼命卷王`、`怠惰摸鱼`、`摸鱼鬼才` 及自定义补充说明；性格会同时驱动 AI 群聊语气、后端 Prompt、3D 动作能量值与表情。
+- **实时流式群聊 (`POST /api/ai/cowork-stream`) 与汇报统计看板**：支持最多 12 位共享同一 API Key 的角色实时轮流互动、顶部步骤进度条、停止按钮、自动生成汇报汇总 Markdown，并统计总发言轮次、总字数、估算 Token、累计耗时及每位成员贡献占比。
+- **1 个 API Key 共享池与无限多开**：AI 公司页新增共享池状态栏、8 套鲜活角色模板秒招、每张角色卡「一键克隆多开」及内联性格 / 3D 模型 / 思考方式 / 通道切换器。
+- **Google AI Studio 风格互动动画向导 (`StudioTourModal`)**：5 步动画向导带你完成引擎体检、一键开公司、批量招募多性格员工、挑选 3D 场景并发起首场群聊创作。
+- **Git 项目工程规范**：新增 `.gitattributes` 统一跨平台换行符、`CHANGELOG.md` 与 `v1.1.0` 语义化版本标签发布。
+
+## [1.0.0] - 2026-12-27
+
+### Added
+- 零黑框 Electron 桌面版（主控台 / 算力工作机双模切换、系统托盘常驻、可视化设置中心、单文件便携包）。
+- 像素风 Lemon 多尺寸桌面图标 (`icon.ico` / `pwa` / `apple-touch`)。
+- 统一多厂商 AI 大脑 (`invokeUnifiedBrain`)、自动容灾（Gemini / DeepSeek / OpenAI / OpenRouter / Ollama）与真实 SSE 流式对话 (`/api/ai/chat/stream`)。
+- 对话即操作系统（`@角色` 及中文别名直达专属记忆、`/圆桌` 4 人审辩、`/集群` 安全审批门禁）与统一能力面板 (`Ctrl+K` / `capabilities.json`)。
+- 三态诚实心跳顶栏（在线 / 离线 / 待确认 + 可能已休眠说明与重新探测）与集群版本对账/3 分钟回滚闭环 (`CLUSTER_ROLLBACK_RUNBOOK.md`)。
+- 零密钥自动化冒烟回归 (`scripts/smoke-electron.mjs`) 并接入 GitHub Actions CI。

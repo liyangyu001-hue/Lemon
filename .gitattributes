@@ -1,0 +1,18 @@
+# Auto-detect text files and normalize line endings to LF across OSes
+* text=auto eol=lf
+
+# Windows batch/command scripts require CRLF
+*.cmd text eol=crlf
+*.bat text eol=crlf
+*.ps1 text eol=crlf
+
+# Binary assets
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.ico binary
+*.webp binary
+*.exe binary
+*.dmg binary
+*.zip binary
+*.7z binary

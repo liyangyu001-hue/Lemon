@@ -47,6 +47,7 @@ interface CommandPaletteProps {
   statusSyncOk?: boolean;
   onNavigate: (tab: WorkspaceTab) => void;
   onOpenSettings: () => void;
+  onOpenTour?: () => void;
   onStartChatDraft: (draft: string) => void;
   onOpenAgentSpace: (agentId: string) => void;
 }
@@ -76,6 +77,7 @@ export function CommandPalette({
   statusSyncOk = true,
   onNavigate,
   onOpenSettings,
+  onOpenTour,
   onStartChatDraft,
   onOpenAgentSpace,
 }: CommandPaletteProps) {
@@ -115,6 +117,15 @@ export function CommandPalette({
         keywords: '集群 派发 cluster dispatch 3090 算力',
         icon: Zap,
         action: () => onStartChatDraft('/集群 '),
+      },
+      {
+        id: 'act_tour',
+        group: '快捷指令',
+        label: '重播互动动画向导',
+        hint: '5 步手把手教你开公司、1 Key 多开员工与 3D 群聊',
+        keywords: '向导 引导 教程 tour 新手 动画',
+        icon: Sparkles,
+        action: () => onOpenTour?.(),
       },
       {
         id: 'act_settings',
@@ -215,7 +226,7 @@ export function CommandPalette({
     }
 
     return list;
-  }, [agents, notes, onNavigate, onOpenAgentSpace, onOpenSettings, onStartChatDraft]);
+  }, [agents, notes, onNavigate, onOpenAgentSpace, onOpenSettings, onOpenTour, onStartChatDraft]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();

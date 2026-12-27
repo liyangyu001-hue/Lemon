@@ -16,6 +16,7 @@ import {
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { SettingsModal } from './components/SettingsModal';
 import { CommandPalette } from './components/CommandPalette';
+import { StudioTourModal } from './components/StudioTourModal';
 import { ChatHubView } from './components/ChatHubView';
 import { NotesView } from './components/NotesView';
 import { ScheduleView } from './components/ScheduleView';
@@ -26,7 +27,7 @@ import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { useWorkspaceStore } from './lib/workspaceStore';
 import { fetchAiStatus, fetchClusterState, type AiBrainStatus } from './lib/apiClient';
-import type { LanMachine, WorkspaceTab } from './types';
+import type { LanMachine, StudioSceneTemplate, WorkspaceTab } from './types';
 
 function formatRelativeHeartbeat(iso: string): string {
   const ts = Date.parse(iso);
@@ -58,7 +59,33 @@ function WorkspaceApp() {
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('chat');
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [tourOpen, setTourOpen] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('lemon_studio_tour_v1_done') !== '1';
+    } catch {
+      return false;
+    }
+  });
+  const [tourScenePreset, setTourScenePreset] = useState<StudioSceneTemplate | undefined>(undefined);
+  const [tourPromptPreset, setTourPromptPreset] = useState<string | undefined>(undefined);
   const [pendingChatDraft, setPendingChatDraft] = useState<string | null>(null);
+
+  const handleCloseTour = (markDone: boolean) => {
+    setTourOpen(false);
+    if (markDone) {
+      try {
+        window.localStorage.setItem('lemon_studio_tour_v1_done', '1');
+      } catch {
+        // ignore storage errors
+      }
+    }
+  };
+
+  const handleLaunchStudioFromTour = (scene: StudioSceneTemplate, prompt: string) => {
+    setTourScenePreset(scene);
+    setTourPromptPreset(prompt);
+    setActiveTab('collab');
+  };
   const [companySubTab, setCompanySubTab] = useState<'org' | 'tasks' | 'spaces' | undefined>(undefined);
   const [focusedAgentId, setFocusedAgentId] = useState<string | null>(null);
 
@@ -406,6 +433,14 @@ function WorkspaceApp() {
 
             <button
               type="button"
+              onClick={() => setTourOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-amber-900 bg-amber-50 hover:bg-amber-100 border border-amber-200 rounded-lg transition-colors whitespace-nowrap"
+            >
+              <span>动画引导</span>
+            </button>
+
+            <button
+              type="button"
               onClick={handleHeaderAction}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
             >
@@ -538,6 +573,12 @@ function WorkspaceApp() {
               onUpdateConnector={store.updateConnector}
               onDeleteConnector={store.deleteConnector}
               onOpenAgentSpace={handleOpenAgentSpace}
+              initialSceneTemplate={tourScenePreset}
+              initialCoworkPrompt={tourPromptPreset}
+              onConsumeTourPreset={() => {
+                setTourScenePreset(undefined);
+                setTourPromptPreset(undefined);
+              }}
             />
           )}
           {activeTab === 'cluster' && (
@@ -585,8 +626,20 @@ function WorkspaceApp() {
         statusSyncOk={statusSyncOk}
         onNavigate={setActiveTab}
         onOpenSettings={() => setSettingsOpen(true)}
+        onOpenTour={() => setTourOpen(true)}
         onStartChatDraft={handleStartChatDraft}
         onOpenAgentSpace={handleOpenAgentSpace}
+      />
+      <StudioTourModal
+        open={tourOpen}
+        onClose={handleCloseTour}
+        profile={store.profile}
+        agents={store.agents}
+        brainStatus={brainStatus}
+        onOpenSettings={() => setSettingsOpen(true)}
+        onUpdateProfile={store.updateCompanyProfile}
+        onCreateAgent={store.createAgent}
+        onLaunchStudio={handleLaunchStudioFromTour}
       />
     </div>
   );

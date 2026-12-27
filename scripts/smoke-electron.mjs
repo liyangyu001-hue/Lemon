@@ -83,6 +83,22 @@ try {
   assert.ok(sseText.includes('"type":"error"'), 'Zero-key SSE stream must emit structured error event');
   console.log('SMOKE_SSE_GRACEFUL_OK');
 
+  // 4b. Zero-key group chat SSE stream
+  const coworkRes = await fetch(`${base}/api/ai/cowork-stream`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      topic: 'smoke',
+      prompt: 'test',
+      agents: [{ id: 'agent_chief', name: 'Lemon', role: 'CEO', department: '总经办', systemPrompt: '', personality: 'money_hungry' }],
+    }),
+    signal: AbortSignal.timeout(3000),
+  });
+  assert.equal(coworkRes.status, 200);
+  const coworkText = await coworkRes.text();
+  assert.ok(coworkText.includes('"type":"error"'), 'Zero-key cowork-stream must emit structured error event');
+  console.log('SMOKE_COWORK_STREAM_GRACEFUL_OK');
+
   // 5. Cluster state & release reconciliation schema
   const clusterRes = await fetch(`${base}/api/cluster/state`);
   assert.equal(clusterRes.status, 200);
@@ -93,7 +109,7 @@ try {
   const relRes = await fetch(`${base}/api/cluster/releases`);
   assert.equal(relRes.status, 200);
   const relJson = await relRes.json();
-  assert.equal(relJson.masterVersion, '1.0.0');
+  assert.equal(relJson.masterVersion, '1.1.0');
   assert.ok(relJson.summary && typeof relJson.summary.totalReal === 'number');
   assert.equal(typeof relJson.excludedCount, 'number', 'releases API must return auditable excludedCount');
 

@@ -1,0 +1,306 @@
+import type {
+  AgentConfig,
+  ClusterJob,
+  ClusterJobMode,
+  ClusterNodeMode,
+  CompanyTask,
+  CoworkMode,
+  IsolationMode,
+  LanMachine,
+  MachineOs,
+  Note,
+  ScheduleEvent,
+  WorkerSlotStatus,
+} from '../types';
+
+export interface WorkspaceContextPayload {
+  companyName: string;
+  companyMission: string;
+  notes: Array<{ title: string; folder: string; snippet: string }>;
+  events: Array<{ title: string; date: string; startTime: string; endTime: string; completed: boolean }>;
+  agents: Array<{ id: string; name: string; role: string; department: string; skills: string[] }>;
+  tasks: Array<{ title: string; status: string; priority: string }>;
+}
+
+export function buildWorkspaceContextPayload(params: {
+  companyName: string;
+  companyMission: string;
+  notes: Note[];
+  events: ScheduleEvent[];
+  agents: AgentConfig[];
+  tasks: CompanyTask[];
+}): WorkspaceContextPayload {
+  return {
+    companyName: params.companyName,
+    companyMission: params.companyMission,
+    notes: params.notes.slice(0, 6).map((n) => ({
+      title: n.title,
+      folder: n.folder,
+      snippet: n.content.replace(/\s+/g, ' ').slice(0, 140),
+    })),
+    events: params.events.slice(0, 8).map((e) => ({
+      title: e.title,
+      date: e.date,
+      startTime: e.startTime,
+      endTime: e.endTime,
+      completed: e.completed,
+    })),
+    agents: params.agents.map((a) => ({
+      id: a.id,
+      name: a.name,
+      role: a.role,
+      department: a.department,
+      skills: a.skills,
+    })),
+    tasks: params.tasks.slice(0, 8).map((t) => ({
+      title: t.title,
+      status: t.status,
+      priority: t.priority,
+    })),
+  };
+}
+
+async function postJson<T>(url: string, body: unknown): Promise<T> {
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const data = (await res.json().catch(() => ({}))) as { error?: string } & T;
+  if (!res.ok) {
+    throw new Error(data.error || `请求失败（HTTP ${res.status}）`);
+  }
+  return data;
+}
+
+export async function sendMuseChat(params: {
+  message: string;
+  history: Array<{ role: 'user' | 'assistant'; content: string }>;
+  context: WorkspaceContextPayload;
+}): Promise<{ reply: string }> {
+  return postJson('/api/ai/chat', params);
+}
+
+export async function runNoteAssist(params: {
+  mode: 'summarize' | 'structure' | 'extract_actions';
+  title: string;
+  content: string;
+}): Promise<{
+  mode: string;
+  result?: string;
+  extracted?: {
+    summary: string;
+    tags: string[];
+    suggestedTasks: Array<{ title: string; description: string; priority: 'low' | 'medium' | 'high' }>;
+    suggestedEvent?: { title: string; startTime: string; endTime: string; category: string };
+  };
+}> {
+  return postJson('/api/ai/note-assist', params);
+}
+
+export async function runScheduleAssist(params: {
+  date: string;
+  events: Array<{ title: string; startTime: string; endTime: string; priority: string; completed: boolean }>;
+  tasks: Array<{ title: string; priority: string; status: string }>;
+}): Promise<{ brief: string }> {
+  return postJson('/api/ai/schedule-assist', params);
+}
+
+export interface HiveProviderInfo {
+  id: string;
+  name: string;
+  vendor: string;
+  envVar: string;
+  configured: boolean;
+  defaultModel: string;
+  models: string[];
+}
+
+export async function fetchHiveProviders(): Promise<{ providers: HiveProviderInfo[] }> {
+  const res = await fetch('/api/hive/providers');
+  const data = (await res.json().catch(() => ({}))) as {
+    error?: string;
+    providers: HiveProviderInfo[];
+  };
+  if (!res.ok) {
+    throw new Error(data.error || `获取蜂巢模型通道失败（HTTP ${res.status}）`);
+  }
+  return data;
+}
+
+export async function runCompanyAgentTask(params: {
+  agent: Pick<AgentConfig, 'name' | 'role' | 'department' | 'systemPrompt' | 'skills'>;
+  task: Pick<CompanyTask, 'title' | 'description' | 'priority'>;
+  companyName: string;
+  companyMission: string;
+  hiveBinding?: { providerId: string; modelId: string };
+}): Promise<{
+  deliverable: string;
+  usedProvider?: string;
+  usedModel?: string;
+  fellBackToGemini?: boolean;
+}> {
+  return postJson('/api/ai/agent-run', params);
+}
+
+export async function requestAutoAssign(params: {
+  title: string;
+  description: string;
+  agents: Array<Pick<AgentConfig, 'id' | 'name' | 'role' | 'department' | 'skills'>>;
+}): Promise<{ agentId: string; reason: string }> {
+  return postJson('/api/ai/auto-assign', params);
+}
+
+export async function runCoworkTurn(params: {
+  topic: string;
+  mode: CoworkMode;
+  prompt: string;
+  agents: Array<Pick<AgentConfig, 'id' | 'name' | 'role' | 'department' | 'systemPrompt'>>;
+  previousMessages: Array<{ senderName: string; senderRole: string; content: string }>;
+}): Promise<{
+  turns: Array<{ agentId: string; senderName: string; senderRole: string; content: string }>;
+  summary: string;
+}> {
+  return postJson('/api/ai/cowork-turn', params);
+}
+
+export async function runWorkflowStep(params: {
+  workflowName: string;
+  stepTitle: string;
+  instruction: string;
+  agent: Pick<AgentConfig, 'name' | 'role' | 'systemPrompt'>;
+  previousOutput: string;
+  workspaceContext: WorkspaceContextPayload;
+}): Promise<{ output: string }> {
+  return postJson('/api/ai/workflow-step', params);
+}
+
+export async function pingGatewayConnector(params: {
+  endpointUrl: string;
+}): Promise<{ ok: boolean; status: number; latencyMs: number; message: string }> {
+  return postJson('/api/gateway/ping', params);
+}
+
+export async function dispatchGatewayPayload(params: {
+  endpointUrl: string;
+  event: string;
+  source: string;
+  data: Record<string, unknown>;
+}): Promise<{ ok: boolean; status: number; latencyMs: number; preview: string }> {
+  return postJson('/api/gateway/dispatch', params);
+}
+
+// --- LAN Multi-Machine Cluster Control Plane API ---
+
+export interface ClusterStateResponse {
+  machines: LanMachine[];
+  jobs: ClusterJob[];
+  pairingToken: string;
+  tokenConfiguredViaEnv: boolean;
+}
+
+export async function fetchClusterState(): Promise<ClusterStateResponse> {
+  const res = await fetch('/api/cluster/state');
+  const data = (await res.json().catch(() => ({}))) as { error?: string } & ClusterStateResponse;
+  if (!res.ok) {
+    throw new Error(data.error || `获取集群状态失败（HTTP ${res.status}）`);
+  }
+  return data;
+}
+
+export async function addClusterMachine(params: {
+  name: string;
+  hostname: string;
+  lanIp: string;
+  os: MachineOs;
+  cpuCores: number;
+  ramGb: number;
+  gpuName: string;
+  vramGb: number;
+  mode: ClusterNodeMode;
+  isolationMode: IsolationMode;
+  slotCount: number;
+  tags: string[];
+}): Promise<{ machine: LanMachine }> {
+  return postJson('/api/cluster/nodes', params);
+}
+
+export async function updateClusterMachine(
+  machineId: string,
+  params: {
+    mode?: ClusterNodeMode;
+    isolationMode?: IsolationMode;
+    slotCount?: number;
+    status?: 'online' | 'offline';
+    slotPatch?: {
+      slotId: string;
+      name?: string;
+      personaRole?: string;
+      boundAgentId?: string;
+      capabilities?: string[];
+      status?: WorkerSlotStatus;
+    };
+  }
+): Promise<{ machine: LanMachine }> {
+  const res = await fetch(`/api/cluster/nodes/${encodeURIComponent(machineId)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  const data = (await res.json().catch(() => ({}))) as { error?: string; machine: LanMachine };
+  if (!res.ok) {
+    throw new Error(data.error || `更新节点失败（HTTP ${res.status}）`);
+  }
+  return data;
+}
+
+export async function deleteClusterMachine(machineId: string): Promise<{ ok: boolean }> {
+  const res = await fetch(`/api/cluster/nodes/${encodeURIComponent(machineId)}`, {
+    method: 'DELETE',
+  });
+  const data = (await res.json().catch(() => ({}))) as { error?: string; ok: boolean };
+  if (!res.ok) {
+    throw new Error(data.error || `移除节点失败（HTTP ${res.status}）`);
+  }
+  return data;
+}
+
+export async function createClusterJob(params: {
+  title: string;
+  mode: ClusterJobMode;
+  subtasks: Array<{
+    id?: string;
+    title: string;
+    instruction: string;
+    requiredCapabilities: string[];
+    targetMachineId?: string;
+    targetSlotId?: string;
+    dependsOn: string[];
+  }>;
+}): Promise<{ job: ClusterJob }> {
+  return postJson('/api/cluster/jobs', params);
+}
+
+export async function runClusterJob(jobId: string): Promise<{ job: ClusterJob }> {
+  return postJson(`/api/cluster/jobs/${encodeURIComponent(jobId)}/run`, {});
+}
+
+export async function requestAiClusterPlan(params: {
+  goal: string;
+  mode: ClusterJobMode;
+}): Promise<{
+  title: string;
+  mode: ClusterJobMode;
+  subtasks: Array<{
+    id: string;
+    title: string;
+    instruction: string;
+    requiredCapabilities: string[];
+    targetMachineId: string;
+    targetSlotId: string;
+    dependsOn: string[];
+  }>;
+}> {
+  return postJson('/api/cluster/ai-plan', params);
+}
+

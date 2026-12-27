@@ -1,0 +1,323 @@
+import { useState } from 'react';
+import {
+  Building2,
+  Calendar,
+  Cloud,
+  Cpu,
+  FileText,
+  GitBranch,
+  LogOut,
+  MessageSquare,
+  Plus,
+} from 'lucide-react';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { ChatHubView } from './components/ChatHubView';
+import { NotesView } from './components/NotesView';
+import { ScheduleView } from './components/ScheduleView';
+import { CompanyView } from './components/CompanyView';
+import { CollabWorkflowView } from './components/CollabWorkflowView';
+import { ClusterView } from './components/ClusterView';
+import { PWAInstallButton } from './components/PWAInstallButton';
+import { OfflineIndicator } from './components/OfflineIndicator';
+import { useWorkspaceStore } from './lib/workspaceStore';
+import { AGENT_AVATARS } from './lib/seedData';
+import type { WorkspaceTab } from './types';
+
+const NAV_ITEMS: Array<{
+  id: WorkspaceTab;
+  label: string;
+  shortLabel: string;
+  icon: typeof MessageSquare;
+}> = [
+  { id: 'chat', label: '对话中枢', shortLabel: '对话', icon: MessageSquare },
+  { id: 'notes', label: '知识笔记', shortLabel: '笔记', icon: FileText },
+  { id: 'schedule', label: '日程管理', shortLabel: '日程', icon: Calendar },
+  { id: 'company', label: 'AI 公司', shortLabel: '公司', icon: Building2 },
+  { id: 'collab', label: '结伴与工作流', shortLabel: '协作', icon: GitBranch },
+  { id: 'cluster', label: '局域网集群', shortLabel: '集群', icon: Cpu },
+];
+
+function WorkspaceApp() {
+  const store = useWorkspaceStore();
+  const [activeTab, setActiveTab] = useState<WorkspaceTab>('chat');
+
+  const currentNav = NAV_ITEMS.find((item) => item.id === activeTab) || NAV_ITEMS[0];
+
+  const handleHeaderAction = () => {
+    if (activeTab === 'notes') {
+      setActiveTab('chat');
+    } else if (activeTab === 'company') {
+      setActiveTab('collab');
+    } else {
+      setActiveTab('notes');
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-[#F7F8FA] text-[#111827] flex flex-col lg:flex-row">
+      {/* Desktop Sidebar Navigation (256px) */}
+      <aside className="hidden lg:flex lg:w-64 lg:shrink-0 lg:flex-col bg-white border-r border-slate-200 sticky top-0 h-screen">
+        <div className="px-5 h-16 flex items-center border-b border-slate-200">
+          <a
+            href="#top"
+            onClick={(e) => {
+              e.preventDefault();
+              setActiveTab('chat');
+            }}
+            className="inline-flex items-center gap-2.5 text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
+          >
+            <img
+              src={AGENT_AVATARS.chief}
+              alt="Lemon"
+              referrerPolicy="no-referrer"
+              className="w-8 h-8 rounded-full object-cover border border-amber-200 bg-[#FBF9F2] shrink-0"
+            />
+            <span>Lemon</span>
+          </a>
+        </div>
+
+        <nav aria-label="主导航" className="flex-1 px-3 py-4 space-y-1 overflow-y-auto">
+          {NAV_ITEMS.map((item) => {
+            const Icon = item.icon;
+            const active = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                aria-current={active ? 'page' : undefined}
+                onClick={() => setActiveTab(item.id)}
+                className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition-colors whitespace-nowrap ${
+                  active
+                    ? 'bg-slate-900 text-white'
+                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                }`}
+              >
+                <Icon className="w-4 h-4 shrink-0" />
+                <span>{item.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+
+        {/* Cloud Sync & Account Footer */}
+        <div className="p-4 border-t border-slate-200 space-y-2.5">
+          {store.authError && (
+            <p className="text-[11px] text-red-600 leading-snug">{store.authError}</p>
+          )}
+          {store.user ? (
+            <div className="space-y-2">
+              <div className="min-w-0">
+                <p className="text-xs font-semibold text-slate-900 truncate">
+                  {store.user.displayName || store.profile.displayName}
+                </p>
+                <p className="text-[11px] text-slate-500 truncate">
+                  {store.syncLoading ? '正在同步云端数据...' : '云端多端实时同步已开启'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void store.signOutUser()}
+                className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                退出云端账号
+              </button>
+            </div>
+          ) : (
+            <div className="space-y-2">
+              <p className="text-[11px] text-slate-500 leading-relaxed">
+                当前为本地工作空间，登录 Google 账号即可在手机端与电脑端实时同步。
+              </p>
+              <button
+                type="button"
+                onClick={() => void store.signInWithGoogle()}
+                className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-lg transition-colors whitespace-nowrap"
+              >
+                <Cloud className="w-3.5 h-3.5" />
+                开启云端跨端同步
+              </button>
+            </div>
+          )}
+          <PWAInstallButton />
+        </div>
+      </aside>
+
+      {/* Main Content Area */}
+      <div className="flex-1 min-w-0 flex flex-col min-h-screen">
+        {/* Desktop Top Header */}
+        <header className="hidden lg:flex items-center justify-between gap-8 h-16 px-8 bg-white border-b border-slate-200 sticky top-0 z-20">
+          <div className="flex items-center gap-2 text-sm min-w-0">
+            <span className="text-slate-400 whitespace-nowrap">{store.profile.companyName}</span>
+            <span className="text-slate-300" aria-hidden="true">
+              /
+            </span>
+            <h1 className="font-semibold text-slate-900 truncate">{currentNav.label}</h1>
+          </div>
+
+          <button
+            type="button"
+            onClick={handleHeaderAction}
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            {activeTab === 'company' ? '发起结伴协作' : '速记笔记'}
+          </button>
+        </header>
+
+        {/* Mobile Compact Top Bar (52px height, keeps sticky total <= 15% of 844px) */}
+        <header className="lg:hidden sticky top-0 z-30 h-[52px] px-4 bg-white/95 backdrop-blur-md border-b border-slate-200 flex items-center justify-between gap-3">
+          <span className="inline-flex items-center gap-2 text-base font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0">
+            <img
+              src={AGENT_AVATARS.chief}
+              alt="Lemon"
+              referrerPolicy="no-referrer"
+              className="w-7 h-7 rounded-full object-cover border border-amber-200 bg-[#FBF9F2] shrink-0"
+            />
+            <span>Lemon</span>
+          </span>
+          <h1 className="text-sm font-semibold text-slate-700 truncate">{currentNav.label}</h1>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <PWAInstallButton compact />
+            {store.user ? (
+              <button
+                type="button"
+                onClick={() => void store.signOutUser()}
+                aria-label="退出云端账号"
+                className="min-h-[34px] px-2.5 text-xs font-medium text-slate-600 bg-slate-100 rounded-lg whitespace-nowrap shrink-0"
+              >
+                已同步
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void store.signInWithGoogle()}
+                className="min-h-[34px] px-2.5 text-xs font-medium text-white bg-[#2563EB] rounded-lg whitespace-nowrap shrink-0"
+              >
+                云同步
+              </button>
+            )}
+          </div>
+        </header>
+
+        {/* Viewport Container (extra bottom padding on mobile for fixed tab bar) */}
+        <main className="flex-1 w-full max-w-7xl mx-auto px-4 py-4 sm:px-6 lg:px-8 lg:py-6 pb-24 lg:pb-8">
+          {activeTab === 'chat' && (
+            <ChatHubView
+              profile={store.profile}
+              notes={store.notes}
+              events={store.events}
+              agents={store.agents}
+              tasks={store.tasks}
+              chatMessages={store.chatMessages}
+              onAppendMessage={store.appendChatMessage}
+              onSaveAsNote={store.createNote}
+              onCreateTask={store.createTask}
+              onToggleEvent={store.toggleEventCompleted}
+              onNavigate={setActiveTab}
+            />
+          )}
+
+          {activeTab === 'notes' && (
+            <NotesView
+              notes={store.notes}
+              agents={store.agents}
+              onCreateNote={store.createNote}
+              onUpdateNote={store.updateNote}
+              onDeleteNote={store.deleteNote}
+              onCreateTask={store.createTask}
+              onCreateEvent={store.createEvent}
+            />
+          )}
+
+          {activeTab === 'schedule' && (
+            <ScheduleView
+              events={store.events}
+              agents={store.agents}
+              tasks={store.tasks}
+              onCreateEvent={store.createEvent}
+              onToggleEvent={store.toggleEventCompleted}
+              onDeleteEvent={store.deleteEvent}
+            />
+          )}
+
+          {activeTab === 'company' && (
+            <CompanyView
+              profile={store.profile}
+              agents={store.agents}
+              tasks={store.tasks}
+              onUpdateProfile={store.updateCompanyProfile}
+              onCreateAgent={store.createAgent}
+              onUpdateAgent={store.updateAgent}
+              onDeleteAgent={store.deleteAgent}
+              onCreateTask={store.createTask}
+              onUpdateTask={store.updateTask}
+              onDeleteTask={store.deleteTask}
+              onSaveDeliverableToNote={store.createNote}
+            />
+          )}
+
+          {activeTab === 'collab' && (
+            <CollabWorkflowView
+              profile={store.profile}
+              notes={store.notes}
+              events={store.events}
+              agents={store.agents}
+              tasks={store.tasks}
+              workflows={store.workflows}
+              coworkSessions={store.coworkSessions}
+              connectors={store.connectors}
+              onCreateCowork={store.createCoworkSession}
+              onUpdateCowork={store.updateCoworkSession}
+              onCreateWorkflow={store.createWorkflow}
+              onUpdateWorkflow={store.updateWorkflow}
+              onDeleteWorkflow={store.deleteWorkflow}
+              onSaveAsNote={store.createNote}
+              onCreateConnector={store.createConnector}
+              onUpdateConnector={store.updateConnector}
+              onDeleteConnector={store.deleteConnector}
+            />
+          )}
+          {activeTab === 'cluster' && (
+            <ClusterView agents={store.agents} onSaveAsNote={store.createNote} />
+          )}
+        </main>
+
+        {/* Mobile Fixed Bottom Tab Bar (64px height, 44px+ hit targets) */}
+        <nav
+          aria-label="移动端底部导航"
+          className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 pb-safe"
+        >
+          <div className="grid grid-cols-6 h-16">
+            {NAV_ITEMS.map((item) => {
+              const Icon = item.icon;
+              const active = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  aria-current={active ? 'page' : undefined}
+                  onClick={() => setActiveTab(item.id)}
+                  className={`flex flex-col items-center justify-center min-h-[44px] gap-1 transition-colors ${
+                    active ? 'text-[#2563EB]' : 'text-slate-500 hover:text-slate-900'
+                  }`}
+                >
+                  <Icon className="w-5 h-5" />
+                  <span className="text-[11px] font-medium leading-none">{item.shortLabel}</span>
+                </button>
+              );
+            })}
+          </div>
+        </nav>
+      </div>
+      <OfflineIndicator />
+    </div>
+  );
+}
+
+export default function App() {
+  return (
+    <ErrorBoundary>
+      <WorkspaceApp />
+    </ErrorBoundary>
+  );
+}

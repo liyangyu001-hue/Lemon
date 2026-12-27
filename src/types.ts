@@ -1,0 +1,207 @@
+export type WorkspaceTab = 'chat' | 'notes' | 'schedule' | 'company' | 'collab' | 'cluster';
+
+export type PriorityLevel = 'low' | 'medium' | 'high';
+export type AgentStatus = 'active' | 'idle' | 'paused';
+export type TaskStatus = 'backlog' | 'in_progress' | 'review' | 'completed' | 'archived';
+export type TriggerType = 'manual' | 'schedule' | 'note_created';
+export type CoworkMode = 'relay' | 'debate' | 'pair';
+export type ConnectorProtocol = 'webhook' | 'mcp' | 'rest_bridge' | 'self_hosted';
+export type ClusterNodeMode = 'unified' | 'split' | 'specialized';
+export type IsolationMode = 'process_sandbox' | 'container_cgroup' | 'vm_isolated';
+export type MachineOs = 'windows' | 'macos' | 'linux';
+export type WorkerSlotStatus = 'idle' | 'busy' | 'paused' | 'error';
+export type ClusterJobMode = 'isolated_parallel' | 'cooperative_dag';
+export type SubTaskStatus = 'queued' | 'running' | 'completed' | 'failed';
+
+export interface WorkerSlot {
+  id: string;
+  name: string;
+  personaRole: string;
+  boundAgentId: string;
+  capabilities: string[];
+  cpuQuota: number;
+  ramQuotaGb: number;
+  vramQuotaGb: number;
+  isolationDir: string;
+  status: WorkerSlotStatus;
+  currentTaskId: string;
+  completedCount: number;
+}
+
+export interface LanMachine {
+  id: string;
+  name: string;
+  hostname: string;
+  lanIp: string;
+  os: MachineOs;
+  cpuCores: number;
+  ramGb: number;
+  gpuName: string;
+  vramGb: number;
+  mode: ClusterNodeMode;
+  isolationMode: IsolationMode;
+  status: 'online' | 'busy' | 'offline';
+  connectionType: 'real_lan' | 'simulated';
+  cpuLoadPct: number;
+  ramLoadPct: number;
+  tags: string[];
+  slots: WorkerSlot[];
+  lastHeartbeat: string;
+}
+
+export interface ClusterSubTask {
+  id: string;
+  title: string;
+  instruction: string;
+  requiredCapabilities: string[];
+  targetMachineId: string;
+  targetSlotId: string;
+  dependsOn: string[];
+  status: SubTaskStatus;
+  output: string;
+  durationMs: number;
+}
+
+export interface ClusterJob {
+  id: string;
+  title: string;
+  mode: ClusterJobMode;
+  status: 'queued' | 'running' | 'completed' | 'failed';
+  subtasks: ClusterSubTask[];
+  finalSummary: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ServerConnector {
+  id: string;
+  name: string;
+  protocol: ConnectorProtocol;
+  endpointUrl: string;
+  description: string;
+  boundAgentId: string;
+  enabled: boolean;
+  lastStatus: string;
+  lastLatencyMs: number | null;
+  updatedAt: string;
+}
+
+export interface UserWorkspace {
+  ownerId: string;
+  displayName: string;
+  companyName: string;
+  companyMission: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface Note {
+  id: string;
+  ownerId: string;
+  title: string;
+  content: string;
+  folder: string;
+  tags: string[];
+  pinned: boolean;
+  sourceAgent: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ScheduleEvent {
+  id: string;
+  ownerId: string;
+  title: string;
+  date: string; // YYYY-MM-DD
+  startTime: string; // HH:MM
+  endTime: string; // HH:MM
+  priority: PriorityLevel;
+  category: string;
+  completed: boolean;
+  notes: string;
+  assignedAgentId: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AgentConfig {
+  id: string;
+  ownerId: string;
+  name: string;
+  role: string;
+  department: string;
+  managerId: string; // '' for top-level executive
+  avatar: string;
+  systemPrompt: string;
+  skills: string[];
+  heartbeatSchedule: string;
+  monthlyBudget: number;
+  status: AgentStatus;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CompanyTask {
+  id: string;
+  ownerId: string;
+  title: string;
+  description: string;
+  assigneeAgentId: string;
+  priority: PriorityLevel;
+  status: TaskStatus;
+  deliverable: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface WorkflowStep {
+  id: string;
+  title: string;
+  agentId: string;
+  instruction: string;
+  outputAction: 'pass_next' | 'save_note' | 'create_task';
+}
+
+export interface Workflow {
+  id: string;
+  ownerId: string;
+  name: string;
+  description: string;
+  triggerType: TriggerType;
+  triggerSchedule: string;
+  enabled: boolean;
+  steps: WorkflowStep[];
+  lastRunSummary: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CoworkMessage {
+  id: string;
+  senderType: 'user' | 'agent' | 'synthesis';
+  agentId: string;
+  senderName: string;
+  senderRole: string;
+  content: string;
+  timestamp: string;
+}
+
+export interface CoworkSession {
+  id: string;
+  ownerId: string;
+  topic: string;
+  mode: CoworkMode;
+  participantAgentIds: string[];
+  status: 'active' | 'archived';
+  summary: string;
+  messages: CoworkMessage[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  timestamp: string;
+}

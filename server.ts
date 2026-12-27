@@ -1,0 +1,1664 @@
+import 'dotenv/config';
+import crypto from 'crypto';
+import express from 'express';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import { GoogleGenAI } from '@google/genai';
+import {
+  computeExecutionWaves,
+  getRunnableSubTasks,
+  rebalanceMachineSlots,
+  selectOptimalSlot,
+} from './src/utils/clusterLogic.ts';
+import { sanitizeId } from './src/utils/workspaceLogic.ts';
+import type {
+  ClusterJob,
+  ClusterJobMode,
+  ClusterNodeMode,
+  ClusterSubTask,
+  IsolationMode,
+  LanMachine,
+  MachineOs,
+  WorkerSlotStatus,
+} from './src/types.ts';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const PORT = Number(process.env.PORT || 3000);
+const MODEL = 'gemini-helium';
+
+function getAiClient(): GoogleGenAI {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    throw new Error('未检测到 GEMINI_API_KEY，请在 Settings > Secrets 中配置后再试。');
+  }
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+  });
+}
+
+async function runInteractionWithRetry<T>(fn: () => Promise<T>, retries = 2): Promise<T> {
+  let lastError: unknown;
+  for (let attempt = 0; attempt <= retries; attempt += 1) {
+    try {
+      return await fn();
+    } catch (error) {
+      lastError = error;
+      if (attempt < retries) {
+        await new Promise((resolve) => setTimeout(resolve, 400 * (attempt + 1)));
+      }
+    }
+  }
+  throw lastError;
+}
+
+function formatApiError(error: unknown): { status: number; message: string } {
+  const raw = error instanceof Error ? error.message : String(error);
+  if (raw.includes('GEMINI_API_KEY')) {
+    return { status: 500, message: raw };
+  }
+  if (raw.includes('PERMISSION_DENIED') || raw.includes('API_KEY_INVALID') || raw.includes('403')) {
+    return {
+      status: 403,
+      message: 'API 密钥权限不足或无效，请在 Settings > Secrets 面板检查您的密钥。',
+    };
+  }
+  if (raw.includes('RESOURCE_EXHAUSTED') || raw.includes('429')) {
+    return {
+      status: 429,
+      message: '当前模型请求额度已达上限，请稍后重试或在 Settings > Secrets 中切换付费密钥。',
+    };
+  }
+  return { status: 500, message: `AI 服务请求失败：${raw}` };
+}
+
+interface ContextSummary {
+  companyName?: string;
+  companyMission?: string;
+  notes?: Array<{ title: string; folder: string; snippet: string }>;
+  events?: Array<{ title: string; date: string; startTime: string; endTime: string; completed: boolean }>;
+  agents?: Array<{ id: string; name: string; role: string; department: string; skills: string[] }>;
+  tasks?: Array<{ title: string; status: string; priority: string }>;
+}
+
+function buildContextPrompt(ctx?: ContextSummary): string {
+  if (!ctx) return '';
+  const sections: string[] = [];
+  if (ctx.companyName) {
+    sections.push(`当前虚拟公司：${ctx.companyName}（使命：${ctx.companyMission || '未设置'}）`);
+  }
+  if (ctx.agents && ctx.agents.length > 0) {
+    sections.push(
+      `已配置智能体团队：\n${ctx.agents
+        .slice(0, 10)
+        .map((a) => `- ${a.name}（${a.role} / ${a.department}，技能：${a.skills.join('、')}）`)
+        .join('\n')}`
+    );
+  }
+  if (ctx.events && ctx.events.length > 0) {
+    sections.push(
+      `近期日程：\n${ctx.events
+        .slice(0, 8)
+        .map((e) => `- ${e.date} ${e.startTime}-${e.endTime} ${e.title} [${e.completed ? '已完成' : '待进行'}]`)
+        .join('\n')}`
+    );
+  }
+  if (ctx.notes && ctx.notes.length > 0) {
+    sections.push(
+      `近期笔记：\n${ctx.notes
+        .slice(0, 6)
+        .map((n) => `- 《${n.title}》（${n.folder}）：${n.snippet}`)
+        .join('\n')}`
+    );
+  }
+  if (ctx.tasks && ctx.tasks.length > 0) {
+    sections.push(
+      `当前公司任务：\n${ctx.tasks
+        .slice(0, 8)
+        .map((t) => `- ${t.title}（状态：${t.status}，优先级：${t.priority}）`)
+        .join('\n')}`
+    );
+  }
+  return sections.join('\n\n');
+}
+
+async function createServer() {
+  const app = express();
+  app.use(express.json({ limit: '2mb' }));
+
+  app.get('/api/health', (_req, res) => {
+    res.json({ ok: true, model: MODEL });
+  });
+
+  // 1. Muse Personal Assistant Chat
+  app.post('/api/ai/chat', async (req, res) => {
+    try {
+      const { message, history = [], context } = req.body as {
+        message?: string;
+        history?: Array<{ role: 'user' | 'assistant'; content: string }>;
+        context?: ContextSummary;
+      };
+      if (!message || typeof message !== 'string' || !message.trim()) {
+        res.status(400).json({ error: '请输入对话内容。' });
+        return;
+      }
+
+      const ai = getAiClient();
+      const contextBlock = buildContextPrompt(context);
+      const historyBlock = Array.isArray(history) && history.length > 0
+        ? history
+            .slice(-8)
+            .map((m) => `${m.role === 'user' ? '用户' : 'Lemon'}：${m.content}`)
+            .join('\n')
+        : '';
+
+      const prompt = [
+        contextBlock ? `【用户当前工作台上下文】\n${contextBlock}` : '',
+        historyBlock ? `【近期对话历史】\n${historyBlock}` : '',
+        `【用户最新消息】\n${message.trim()}`,
+      ]
+        .filter(Boolean)
+        .join('\n\n');
+
+      const interaction = await runInteractionWithRetry(() =>
+        ai.interactions.create({
+          model: MODEL,
+          input: prompt,
+          system_instruction:
+            '你是 Lemon，用户的个人执行助手与 AI 公司总管。你需要结合用户的笔记、日程、公司团队、服务网关与任务上下文，给出清晰、结构化、务实且可直接执行的中文建议。回答简洁有力，善用分点与明确行动项；当涉及排期或分工时，直接指明建议的智能体或时间段。',
+          generation_config: { thinking_level: 'low' },
+          store: false,
+        })
+      );
+
+      res.json({
+        reply: interaction.output_text?.trim() || '已完成思考，请补充更多细节以便我继续协助。',
+      });
+    } catch (error) {
+      const err = formatApiError(error);
+      res.status(err.status).json({ error: err.message });
+    }
+  });
+
+  // 2. AI Note Assistant (Summarize / Structure / Extract Actions)
+  app.post('/api/ai/note-assist', async (req, res) => {
+    try {
+      const { mode, title, content } = req.body as {
+        mode?: 'summarize' | 'structure' | 'extract_actions';
+        title?: string;
+        content?: string;
+      };
+      if (!content || typeof content !== 'string' || !content.trim()) {
+        res.status(400).json({ error: '笔记内容为空，请先输入内容再使用 AI 整理。' });
+        return;
+      }
+
+      const ai = getAiClient();
+
+      if (mode === 'extract_actions') {
+        const interaction = await runInteractionWithRetry(() =>
+          ai.interactions.create({
+            model: MODEL,
+            input: `请从以下笔记中提取可落地的任务与日程建议，返回严格 JSON：\n标题：${title || '未命名笔记'}\n内容：\n${content.slice(0, 12000)}`,
+            system_instruction:
+              '你是专业的知识管理与任务拆解助手。提取 2-4 条具体的任务或日程建议，使用简洁中文。',
+            generation_config: { thinking_level: 'low' },
+            response_format: {
+              type: 'text',
+              mime_type: 'application/json',
+              schema: {
+                type: 'object',
+                properties: {
+                  summary: { type: 'string', description: '一句话笔记核心提炼' },
+                  tags: { type: 'array', items: { type: 'string' }, description: '2-4 个简短中文标签' },
+                  suggestedTasks: {
+                    type: 'array',
+                    items: {
+                      type: 'object',
+                      properties: {
+                        title: { type: 'string' },
+                        description: { type: 'string' },
+                        priority: { type: 'string', enum: ['low', 'medium', 'high'] },
+                      },
+                      required: ['title', 'description', 'priority'],
+                    },
+                  },
+                  suggestedEvent: {
+                    type: 'object',
+                    properties: {
+                      title: { type: 'string' },
+                      startTime: { type: 'string', description: 'HH:MM 格式' },
+                      endTime: { type: 'string', description: 'HH:MM 格式' },
+                      category: { type: 'string' },
+                    },
+                    required: ['title', 'startTime', 'endTime', 'category'],
+                  },
+                },
+                required: ['summary', 'tags', 'suggestedTasks'],
+              },
+            },
+            store: false,
+          })
+        );
+
+        const parsed = JSON.parse(interaction.output_text?.trim() || '{}');
+        res.json({ mode, extracted: parsed });
+        return;
+      }
+
+      const instruction =
+        mode === 'structure'
+          ? '请将用户的笔记重新整理为清晰、专业、层次分明的中文 Markdown 文档（保留全部关键事实，补充清晰小标题、要点列表与下一步行动）。只输出整理后的正文，不要额外客套。'
+          : '请为这篇笔记撰写一份精炼的结构化摘要：包含「核心结论」「关键要点（3-5条）」「待跟进事项」，用清晰的中文 Markdown 输出。';
+
+      const interaction = await runInteractionWithRetry(() =>
+        ai.interactions.create({
+          model: MODEL,
+          input: `笔记标题：${title || '未命名笔记'}\n\n笔记正文：\n${content.slice(0, 15000)}`,
+          system_instruction: instruction,
+          generation_config: { thinking_level: 'low' },
+          store: false,
+        })
+      );
+
+      res.json({
+        mode: mode || 'summarize',
+        result: interaction.output_text?.trim() || '',
+      });
+    } catch (error) {
+      const err = formatApiError(error);
+      res.status(err.status).json({ error: err.message });
+    }
+  });
+
+  // 3. AI Schedule Assistant (Morning Brief & Conflict Optimization)
+  app.post('/api/ai/schedule-assist', async (req, res) => {
+    try {
+      const { date, events = [], tasks = [] } = req.body as {
+        date?: string;
+        events?: Array<{ title: string; startTime: string; endTime: string; priority: string; completed: boolean }>;
+        tasks?: Array<{ title: string; priority: string; status: string }>;
+      };
+      const ai = getAiClient();
+      const eventLines =
+        events.length > 0
+          ? events
+              .map((e) => `- ${e.startTime}-${e.endTime} ${e.title}（优先级：${e.priority}，${e.completed ? '已完成' : '待完成'}）`)
+              .join('\n')
+          : '当日暂无已排期日程';
+      const taskLines =
+        tasks.length > 0
+          ? tasks.map((t) => `- ${t.title}（优先级：${t.priority}，状态：${t.status}）`).join('\n')
+          : '暂无待办公司任务';
+
+      const interaction = await runInteractionWithRetry(() =>
+        ai.interactions.create({
+          model: MODEL,
+          input: `日期：${date || '今日'}\n\n【当日日程】\n${eventLines}\n\n【待推进任务】\n${taskLines}\n\n请生成一份简明扼要的「日程巡检与时间块优化建议」。`,
+          system_instruction:
+            '你是 Lemon 日程总管。请检查是否存在时间冲突、高优事项挤压或深度工作时间不足的问题，给出 3 条具体可执行的时间块排布建议，以及建议委派给 AI 智能体异步处理的事项。使用清晰简洁的中文。',
+          generation_config: { thinking_level: 'low' },
+          store: false,
+        })
+      );
+
+      res.json({ brief: interaction.output_text?.trim() || '' });
+    } catch (error) {
+      const err = formatApiError(error);
+      res.status(err.status).json({ error: err.message });
+    }
+  });
+
+  // --- AI Model Hive (蜂巢多模型聚合路由，全部密钥严格保留在服务端环境变量) ---
+  interface HiveProviderDef {
+    id: string;
+    name: string;
+    vendor: string;
+    envVar: string;
+    defaultModel: string;
+    models: string[];
+    getBaseUrl: () => string;
+    isConfigured: () => boolean;
+    requiresKey: boolean;
+  }
+
+  const HIVE_PROVIDERS: HiveProviderDef[] = [
+    {
+      id: 'gemini',
+      name: 'Google Gemini（内置默认）',
+      vendor: 'Google',
+      envVar: 'GEMINI_API_KEY',
+      defaultModel: MODEL,
+      models: [MODEL],
+      getBaseUrl: () => '',
+      isConfigured: () => Boolean(process.env.GEMINI_API_KEY),
+      requiresKey: true,
+    },
+    {
+      id: 'deepseek',
+      name: 'DeepSeek 蜂巢通道',
+      vendor: 'DeepSeek',
+      envVar: 'DEEPSEEK_API_KEY',
+      defaultModel: 'deepseek-chat',
+      models: ['deepseek-chat', 'deepseek-reasoner'],
+      getBaseUrl: () => (process.env.DEEPSEEK_BASE_URL || 'https://api.deepseek.com/v1').replace(/\/+$/, ''),
+      isConfigured: () => Boolean(process.env.DEEPSEEK_API_KEY?.trim()),
+      requiresKey: true,
+    },
+    {
+      id: 'openai',
+      name: 'OpenAI 蜂巢通道',
+      vendor: 'OpenAI',
+      envVar: 'OPENAI_API_KEY',
+      defaultModel: 'gpt-4o',
+      models: ['gpt-4o', 'gpt-4o-mini', 'o3-mini'],
+      getBaseUrl: () => (process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1').replace(/\/+$/, ''),
+      isConfigured: () => Boolean(process.env.OPENAI_API_KEY?.trim()),
+      requiresKey: true,
+    },
+    {
+      id: 'openrouter',
+      name: 'OpenRouter 聚合通道',
+      vendor: 'OpenRouter',
+      envVar: 'OPENROUTER_API_KEY',
+      defaultModel: 'anthropic/claude-sonnet-4',
+      models: ['anthropic/claude-sonnet-4', 'openai/gpt-4o', 'deepseek/deepseek-r1'],
+      getBaseUrl: () => 'https://openrouter.ai/api/v1',
+      isConfigured: () => Boolean(process.env.OPENROUTER_API_KEY?.trim()),
+      requiresKey: true,
+    },
+    {
+      id: 'ollama',
+      name: '本地局域网 Ollama（免 Key）',
+      vendor: 'Local LAN',
+      envVar: 'OLLAMA_BASE_URL',
+      defaultModel: 'qwen2.5:14b',
+      models: ['qwen2.5:14b', 'deepseek-r1:14b', 'llama3.3:latest'],
+      getBaseUrl: () => (process.env.OLLAMA_BASE_URL || '').replace(/\/+$/, ''),
+      isConfigured: () => Boolean(process.env.OLLAMA_BASE_URL?.trim()),
+      requiresKey: false,
+    },
+  ];
+
+  app.get('/api/hive/providers', (_req, res) => {
+    res.json({
+      providers: HIVE_PROVIDERS.map((p) => ({
+        id: p.id,
+        name: p.name,
+        vendor: p.vendor,
+        envVar: p.envVar,
+        configured: p.isConfigured(),
+        defaultModel: p.defaultModel,
+        models: p.models,
+      })),
+    });
+  });
+
+  async function invokeHiveModel(params: {
+    providerId?: string;
+    modelId?: string;
+    systemInstruction: string;
+    input: string;
+    thinkingLevel?: 'low' | 'medium';
+  }): Promise<{
+    text: string;
+    usedProvider: string;
+    usedModel: string;
+    fellBackToGemini: boolean;
+  }> {
+    const requested = HIVE_PROVIDERS.find((p) => p.id === params.providerId);
+    if (requested && requested.id !== 'gemini' && requested.isConfigured()) {
+      const baseUrl = requested.getBaseUrl();
+      const chosenModel =
+        params.modelId && requested.models.includes(params.modelId)
+          ? params.modelId
+          : requested.defaultModel;
+      const endpoint = baseUrl.endsWith('/v1')
+        ? `${baseUrl}/chat/completions`
+        : `${baseUrl}/v1/chat/completions`;
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 25000);
+      try {
+        const headers: Record<string, string> = {
+          'Content-Type': 'application/json',
+          'User-Agent': 'Lemon-Model-Hive/1.0',
+        };
+        if (requested.requiresKey) {
+          const apiKey = (process.env[requested.envVar] || '').trim();
+          headers.Authorization = `Bearer ${apiKey}`;
+        }
+        const response = await fetch(endpoint, {
+          method: 'POST',
+          signal: controller.signal,
+          headers,
+          body: JSON.stringify({
+            model: chosenModel,
+            messages: [
+              { role: 'system', content: params.systemInstruction },
+              { role: 'user', content: params.input },
+            ],
+            temperature: 0.4,
+          }),
+        });
+        if (response.ok) {
+          const data = (await response.json()) as {
+            choices?: Array<{ message?: { content?: string } }>;
+          };
+          const content = data.choices?.[0]?.message?.content?.trim();
+          if (content) {
+            return {
+              text: content,
+              usedProvider: requested.name,
+              usedModel: chosenModel,
+              fellBackToGemini: false,
+            };
+          }
+        }
+      } catch {
+        // Fallback cleanly to built-in Gemini so agent work never stalls
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    const ai = getAiClient();
+    const interaction = await runInteractionWithRetry(() =>
+      ai.interactions.create({
+        model: MODEL,
+        input: params.input,
+        system_instruction: params.systemInstruction,
+        generation_config: { thinking_level: params.thinkingLevel || 'medium' },
+        store: false,
+      })
+    );
+    return {
+      text: interaction.output_text?.trim() || '任务已处理完成。',
+      usedProvider: 'Google Gemini（内置默认）',
+      usedModel: MODEL,
+      fellBackToGemini: Boolean(requested && requested.id !== 'gemini'),
+    };
+  }
+
+  // 4. AI Company Agent Task Execution (Routed through AI Model Hive)
+  app.post('/api/ai/agent-run', async (req, res) => {
+    try {
+      const { agent, task, companyName, companyMission, hiveBinding } = req.body as {
+        agent?: { name: string; role: string; department: string; systemPrompt: string; skills: string[] };
+        task?: { title: string; description: string; priority: string };
+        companyName?: string;
+        companyMission?: string;
+        hiveBinding?: { providerId?: string; modelId?: string };
+      };
+      if (!agent || !task) {
+        res.status(400).json({ error: '缺少智能体或任务信息。' });
+        return;
+      }
+
+      const result = await invokeHiveModel({
+        providerId: hiveBinding?.providerId,
+        modelId: hiveBinding?.modelId,
+        input: `公司名称：${companyName || '个人智能公司'}\n公司目标：${companyMission || '高效协作与产品交付'}\n\n【收到分配的任务】\n标题：${task.title}\n优先级：${task.priority}\n任务说明：${task.description || '请结合你的岗位职责完成高质量交付。'}\n\n请直接输出完整、可审阅的中文工作交付物（包含：执行方案/核心产出、关键决策依据、下一步交接建议）。`,
+        systemInstruction: `你是 ${agent.name}，担任 ${agent.department} 的 ${agent.role}。核心技能：${agent.skills.join('、')}。\n岗位提示词：${agent.systemPrompt}\n请严格以该岗位的专业视角交付真实、高密度、可直接落地的结果。`,
+        thinkingLevel: 'medium',
+      });
+
+      res.json({
+        deliverable: result.text,
+        usedProvider: result.usedProvider,
+        usedModel: result.usedModel,
+        fellBackToGemini: result.fellBackToGemini,
+      });
+    } catch (error) {
+      const err = formatApiError(error);
+      res.status(err.status).json({ error: err.message });
+    }
+  });
+
+  // 5. Smart Task Auto-Assignment
+  app.post('/api/ai/auto-assign', async (req, res) => {
+    try {
+      const { title, description, agents = [] } = req.body as {
+        title?: string;
+        description?: string;
+        agents?: Array<{ id: string; name: string; role: string; department: string; skills: string[] }>;
+      };
+      if (!title || agents.length === 0) {
+        res.status(400).json({ error: '需要任务标题和至少一名可用智能体。' });
+        return;
+      }
+
+      const ai = getAiClient();
+      const roster = agents
+        .map((a) => `ID=${a.id} | 姓名=${a.name} | 职位=${a.role} | 部门=${a.department} | 技能=${a.skills.join('、')}`)
+        .join('\n');
+
+      const interaction = await runInteractionWithRetry(() =>
+        ai.interactions.create({
+          model: MODEL,
+          input: `任务标题：${title}\n任务说明：${description || '无'}\n\n可选智能体团队：\n${roster}\n\n请选择最适合承接此任务的智能体 ID，并说明派单理由。`,
+          system_instruction: '你是 AI 公司调度中枢，负责根据技能匹配度将任务精准分配给最合适的智能体。',
+          generation_config: { thinking_level: 'minimal' },
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: {
+              type: 'object',
+              properties: {
+                agentId: { type: 'string' },
+                reason: { type: 'string' },
+              },
+              required: ['agentId', 'reason'],
+            },
+          },
+          store: false,
+        })
+      );
+
+      const parsed = JSON.parse(interaction.output_text?.trim() || '{}') as { agentId?: string; reason?: string };
+      const matched = agents.find((a) => a.id === parsed.agentId) || agents[0];
+      res.json({
+        agentId: matched.id,
+        reason: parsed.reason || `已匹配至 ${matched.name}（${matched.role}）。`,
+      });
+    } catch (error) {
+      const err = formatApiError(error);
+      res.status(err.status).json({ error: err.message });
+    }
+  });
+
+  // 6. Multi-Agent Co-Work Room Relay / Debate / Pair Execution
+  app.post('/api/ai/cowork-turn', async (req, res) => {
+    try {
+      const { topic, mode = 'relay', prompt, agents = [], previousMessages = [] } = req.body as {
+        topic?: string;
+        mode?: 'relay' | 'debate' | 'pair';
+        prompt?: string;
+        agents?: Array<{ id: string; name: string; role: string; department: string; systemPrompt: string }>;
+        previousMessages?: Array<{ senderName: string; senderRole: string; content: string }>;
+      };
+      if (!prompt || agents.length === 0) {
+        res.status(400).json({ error: '请输入协作议题并选择至少 1 位结伴智能体。' });
+        return;
+      }
+
+      const ai = getAiClient();
+      const modeDesc =
+        mode === 'debate'
+          ? '多视角审辩模式：每位智能体从各自专业立场提出观点、指出前序方案的盲区与风险，并给出修正建议。'
+          : mode === 'pair'
+          ? '深度结伴共创模式：像结对工作伙伴一样，前一位给出框架或初稿，后一位即时补全细节、实操方案与落地清单。'
+          : 'SOP 接力流水线模式（参考 MetaGPT/ChatDev）：每位智能体承接上游产出，推进到下一交付阶段。';
+
+      const transcript: Array<{ agentId: string; senderName: string; senderRole: string; content: string }> = [];
+      const runningContext = previousMessages
+        .slice(-6)
+        .map((m) => `${m.senderName}（${m.senderRole}）：${m.content}`)
+        .join('\n\n');
+
+      for (const agent of agents.slice(0, 4)) {
+        const priorTurnText = transcript
+          .map((m) => `【${m.senderName} · ${m.senderRole}】\n${m.content}`)
+          .join('\n\n');
+
+        const stepInput = [
+          `协作主题：${topic || '团队结伴工作'}`,
+          `协作模式：${modeDesc}`,
+          runningContext ? `历史上下文：\n${runningContext}` : '',
+          `用户最新目标/指令：\n${prompt}`,
+          priorTurnText ? `本轮前序同事的发言：\n${priorTurnText}` : '你是本轮首位发言人，请先确立清晰框架。',
+          '请基于你的岗位专业给出 120-260 字的紧凑高质量中文协作发言，避免重复前人已说内容，聚焦你负责的增量价值。',
+        ]
+          .filter(Boolean)
+          .join('\n\n');
+
+        const interaction = await runInteractionWithRetry(() =>
+          ai.interactions.create({
+            model: MODEL,
+            input: stepInput,
+            system_instruction: `你正在参与一场多智能体结伴办公会议。你的身份是 ${agent.name}（${agent.department} · ${agent.role}）。${agent.systemPrompt}`,
+            generation_config: { thinking_level: 'low' },
+            store: false,
+          })
+        );
+
+        transcript.push({
+          agentId: agent.id,
+          senderName: agent.name,
+          senderRole: agent.role,
+          content: interaction.output_text?.trim() || '已完成本环节协作建议。',
+        });
+      }
+
+      // Synthesize final collaborative deliverable
+      const synthInput = [
+        `协作主题：${topic || '团队结伴工作'}`,
+        `用户目标：${prompt}`,
+        '团队讨论记录：',
+        ...transcript.map((t) => `### ${t.senderName}（${t.senderRole}）\n${t.content}`),
+        '请将以上团队讨论整合为一份简洁、可直接保存为知识笔记的「协作结论与行动清单」（中文 Markdown）。',
+      ].join('\n\n');
+
+      const synthesis = await runInteractionWithRetry(() =>
+        ai.interactions.create({
+          model: MODEL,
+          input: synthInput,
+          system_instruction: '你是 Lemon 总管，负责将多智能体协作讨论收敛为结构化共识文档与明确行动项。',
+          generation_config: { thinking_level: 'low' },
+          store: false,
+        })
+      );
+
+      res.json({
+        turns: transcript,
+        summary: synthesis.output_text?.trim() || '',
+      });
+    } catch (error) {
+      const err = formatApiError(error);
+      res.status(err.status).json({ error: err.message });
+    }
+  });
+
+  // 7. Automated Workflow Single-Step Execution
+  app.post('/api/ai/workflow-step', async (req, res) => {
+    try {
+      const { workflowName, stepTitle, instruction, agent, previousOutput, workspaceContext } = req.body as {
+        workflowName?: string;
+        stepTitle?: string;
+        instruction?: string;
+        agent?: { name: string; role: string; systemPrompt: string };
+        previousOutput?: string;
+        workspaceContext?: ContextSummary;
+      };
+      if (!stepTitle || !agent) {
+        res.status(400).json({ error: '缺少工作流步骤或执行智能体配置。' });
+        return;
+      }
+
+      const ai = getAiClient();
+      const ctxBlock = buildContextPrompt(workspaceContext);
+      const input = [
+        `自动化工作流：${workflowName || '未命名工作流'}`,
+        `当前节点：${stepTitle}`,
+        `节点指令：${instruction || '按标准 SOP 执行并输出结构化结果'}`,
+        ctxBlock ? `当前工作台实时数据：\n${ctxBlock}` : '',
+        previousOutput ? `上一节点交接产出：\n${previousOutput.slice(0, 6000)}` : '这是工作流的第一个执行节点。',
+        '请用精炼专业的中文 Markdown 输出本节点的交付结果，供下游节点或用户直接使用。',
+      ]
+        .filter(Boolean)
+        .join('\n\n');
+
+      const interaction = await runInteractionWithRetry(() =>
+        ai.interactions.create({
+          model: MODEL,
+          input,
+          system_instruction: `你是自动化工作流节点执行者 ${agent.name}（${agent.role}）。${agent.systemPrompt}`,
+          generation_config: { thinking_level: 'low' },
+          store: false,
+        })
+      );
+
+      res.json({
+        output: interaction.output_text?.trim() || '节点执行完成。',
+      });
+    } catch (error) {
+      const err = formatApiError(error);
+      res.status(err.status).json({ error: err.message });
+    }
+  });
+
+  // 8. Server Gateway / Bridge Layer (SSRF-guarded outbound ping & webhook dispatch)
+  function validatePublicEndpoint(rawUrl?: string): { valid: boolean; url?: URL; error?: string } {
+    if (!rawUrl || typeof rawUrl !== 'string') {
+      return { valid: false, error: '请输入有效的服务器对接地址。' };
+    }
+    let parsed: URL;
+    try {
+      parsed = new URL(rawUrl.trim());
+    } catch {
+      return { valid: false, error: 'URL 格式不正确，请使用 http:// 或 https:// 开头。' };
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return { valid: false, error: '仅支持 http 或 https 协议。' };
+    }
+    const host = parsed.hostname.toLowerCase();
+    const blockedHosts = new Set(['localhost', '127.0.0.1', '0.0.0.0', '::1', 'metadata.google.internal']);
+    if (
+      blockedHosts.has(host) ||
+      host.startsWith('169.254.') ||
+      host.startsWith('10.') ||
+      host.startsWith('192.168.') ||
+      /^172\.(1[6-9]|2\d|3[0-1])\./.test(host)
+    ) {
+      return {
+        valid: false,
+        error: '出于安全策略，服务网关代理仅允许探测公网可访问的 HTTPS/HTTP 接口地址。',
+      };
+    }
+    return { valid: true, url: parsed };
+  }
+
+  app.post('/api/gateway/ping', async (req, res) => {
+    const { endpointUrl } = req.body as { endpointUrl?: string };
+    const check = validatePublicEndpoint(endpointUrl);
+    if (!check.valid || !check.url) {
+      res.status(400).json({ error: check.error });
+      return;
+    }
+
+    const startedAt = Date.now();
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    try {
+      const response = await fetch(check.url.toString(), {
+        method: 'GET',
+        signal: controller.signal,
+        headers: { 'User-Agent': 'Lemon-Gateway-Bridge/1.0' },
+      });
+      const latencyMs = Date.now() - startedAt;
+      res.json({
+        ok: response.status < 500,
+        status: response.status,
+        latencyMs,
+        message: `HTTP ${response.status} · 延迟 ${latencyMs}ms`,
+      });
+    } catch (error) {
+      const latencyMs = Date.now() - startedAt;
+      const msg = error instanceof Error ? error.message : String(error);
+      res.status(502).json({
+        error: `节点连通检测失败（${latencyMs}ms）：${msg}`,
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+
+  app.post('/api/gateway/dispatch', async (req, res) => {
+    const { endpointUrl, event, source, data } = req.body as {
+      endpointUrl?: string;
+      event?: string;
+      source?: string;
+      data?: Record<string, unknown>;
+    };
+    const check = validatePublicEndpoint(endpointUrl);
+    if (!check.valid || !check.url) {
+      res.status(400).json({ error: check.error });
+      return;
+    }
+
+    const startedAt = Date.now();
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 7000);
+    try {
+      const response = await fetch(check.url.toString(), {
+        method: 'POST',
+        signal: controller.signal,
+        headers: {
+          'Content-Type': 'application/json',
+          'User-Agent': 'Lemon-Gateway-Bridge/1.0',
+        },
+        body: JSON.stringify({
+          event: event || 'lemon.workflow.dispatch',
+          source: source || 'Lemon 工作台',
+          timestamp: new Date().toISOString(),
+          data: data || {},
+        }),
+      });
+      const latencyMs = Date.now() - startedAt;
+      const text = await response.text();
+      res.json({
+        ok: response.ok,
+        status: response.status,
+        latencyMs,
+        preview: text.slice(0, 320),
+      });
+    } catch (error) {
+      const latencyMs = Date.now() - startedAt;
+      const msg = error instanceof Error ? error.message : String(error);
+      res.status(502).json({
+        error: `网关调度投递失败（${latencyMs}ms）：${msg}`,
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+
+  // --- 9. LAN Multi-Machine Cluster Control Plane & Authenticated Worker API ---
+  const envClusterToken = (process.env.LEMON_CLUSTER_TOKEN || '').trim();
+  const runtimeClusterToken = envClusterToken || crypto.randomBytes(24).toString('hex');
+
+  function verifyWorkerBearer(req: express.Request): boolean {
+    const auth = req.headers.authorization || '';
+    if (!auth.startsWith('Bearer ')) return false;
+    const provided = auth.slice(7).trim();
+    if (!provided) return false;
+    const expectedBuf = Buffer.from(runtimeClusterToken, 'utf8');
+    const providedBuf = Buffer.from(provided, 'utf8');
+    if (expectedBuf.length !== providedBuf.length) return false;
+    return crypto.timingSafeEqual(expectedBuf, providedBuf);
+  }
+
+  const nowIso = new Date().toISOString();
+  const seedMachines: LanMachine[] = [
+    {
+      id: 'pc_desktop_gpu',
+      name: '主力台式机 · 算力核心',
+      hostname: 'desktop-rtx4090.local',
+      lanIp: '192.168.1.101',
+      os: 'windows',
+      cpuCores: 16,
+      ramGb: 64,
+      gpuName: 'RTX 4090',
+      vramGb: 24,
+      mode: 'split',
+      isolationMode: 'container_cgroup',
+      status: 'online',
+      connectionType: 'simulated',
+      cpuLoadPct: 16,
+      ramLoadPct: 28,
+      tags: ['gpu', 'llm', 'python', 'media'],
+      slots: [],
+      lastHeartbeat: nowIso,
+    },
+    {
+      id: 'pc_mac_mini',
+      name: 'Mac Mini M4 · 常驻网关',
+      hostname: 'macmini-hub.local',
+      lanIp: '192.168.1.105',
+      os: 'macos',
+      cpuCores: 10,
+      ramGb: 24,
+      gpuName: 'Apple M4',
+      vramGb: 0,
+      mode: 'split',
+      isolationMode: 'process_sandbox',
+      status: 'online',
+      connectionType: 'simulated',
+      cpuLoadPct: 12,
+      ramLoadPct: 34,
+      tags: ['macos', 'go', 'notes', 'gateway'],
+      slots: [],
+      lastHeartbeat: nowIso,
+    },
+    {
+      id: 'pc_laptop_edge',
+      name: '便携笔记本 · 移动终端',
+      hostname: 'thinkpad-edge.local',
+      lanIp: '192.168.1.112',
+      os: 'linux',
+      cpuCores: 8,
+      ramGb: 16,
+      gpuName: 'Integrated GPU',
+      vramGb: 0,
+      mode: 'unified',
+      isolationMode: 'process_sandbox',
+      status: 'online',
+      connectionType: 'simulated',
+      cpuLoadPct: 9,
+      ramLoadPct: 24,
+      tags: ['linux', 'browser', 'summary', 'ops'],
+      slots: [],
+      lastHeartbeat: nowIso,
+    },
+  ];
+
+  seedMachines[0].slots = rebalanceMachineSlots(seedMachines[0], 4, 'split', [
+    'agent_cto',
+    'agent_cpo',
+    'agent_ops',
+    'agent_chief',
+  ]);
+  seedMachines[1].slots = rebalanceMachineSlots(seedMachines[1], 2, 'split', [
+    'agent_cpo',
+    'agent_cto',
+  ]);
+  seedMachines[2].slots = rebalanceMachineSlots(seedMachines[2], 1, 'unified', ['agent_ops']);
+
+  const clusterMachines: LanMachine[] = seedMachines;
+  const clusterJobs: ClusterJob[] = [
+    {
+      id: 'job_seed_coop',
+      title: '跨机协同：并行知识整理 + 本地模型推理汇总',
+      mode: 'cooperative_dag',
+      status: 'queued',
+      finalSummary: '',
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      subtasks: [
+        {
+          id: 'st_gpu_infer',
+          title: '台式机个体 #1：GPU 深度语义提炼',
+          instruction: '分析本周产品与技术架构笔记，输出 3 个核心瓶颈与性能调优方向。',
+          requiredCapabilities: ['gpu', 'llm'],
+          targetMachineId: 'pc_desktop_gpu',
+          targetSlotId: seedMachines[0].slots[0].id,
+          dependsOn: [],
+          status: 'queued',
+          output: '',
+          durationMs: 0,
+        },
+        {
+          id: 'st_mac_index',
+          title: 'Mac Mini 个体 #1：Go 服务与日程巡检',
+          instruction: '盘点常驻网关节点延迟、定时工作流触发健康度与今日日程安排。',
+          requiredCapabilities: ['macos', 'gateway'],
+          targetMachineId: 'pc_mac_mini',
+          targetSlotId: seedMachines[1].slots[0].id,
+          dependsOn: [],
+          status: 'queued',
+          output: '',
+          durationMs: 0,
+        },
+        {
+          id: 'st_edge_merge',
+          title: '便携笔记本全核体：跨机结果汇总成行动简报',
+          instruction: '整合台式机与 Mac Mini 的并行产出，生成可直接存入笔记库的最终决策清单。',
+          requiredCapabilities: ['summary'],
+          targetMachineId: 'pc_laptop_edge',
+          targetSlotId: seedMachines[2].slots[0].id,
+          dependsOn: ['st_gpu_infer', 'st_mac_index'],
+          status: 'queued',
+          output: '',
+          durationMs: 0,
+        },
+      ],
+    },
+  ];
+
+  app.get('/api/cluster/state', (_req, res) => {
+    res.json({
+      machines: clusterMachines,
+      jobs: clusterJobs,
+      pairingToken: runtimeClusterToken,
+      tokenConfiguredViaEnv: Boolean(envClusterToken),
+    });
+  });
+
+  app.post('/api/cluster/nodes', (req, res) => {
+    const body = req.body as Partial<{
+      name: string;
+      hostname: string;
+      lanIp: string;
+      os: MachineOs;
+      cpuCores: number;
+      ramGb: number;
+      gpuName: string;
+      vramGb: number;
+      mode: ClusterNodeMode;
+      isolationMode: IsolationMode;
+      slotCount: number;
+      tags: string[];
+    }>;
+
+    const name = String(body.name || '').trim().slice(0, 64);
+    if (!name) {
+      res.status(400).json({ error: '请填写局域网电脑名称。' });
+      return;
+    }
+
+    const osVal: MachineOs =
+      body.os === 'macos' || body.os === 'linux' || body.os === 'windows' ? body.os : 'linux';
+    const modeVal: ClusterNodeMode =
+      body.mode === 'unified' || body.mode === 'split' || body.mode === 'specialized'
+        ? body.mode
+        : 'split';
+    const isoVal: IsolationMode =
+      body.isolationMode === 'container_cgroup' ||
+      body.isolationMode === 'vm_isolated' ||
+      body.isolationMode === 'process_sandbox'
+        ? body.isolationMode
+        : 'process_sandbox';
+
+    const cpuCores = Math.max(1, Math.min(256, Math.floor(Number(body.cpuCores) || 8)));
+    const ramGb = Math.max(2, Math.min(2048, Math.floor(Number(body.ramGb) || 16)));
+    const vramGb = Math.max(0, Math.min(512, Math.floor(Number(body.vramGb) || 0)));
+    const slotCount = Math.max(1, Math.min(12, Math.floor(Number(body.slotCount) || 2)));
+    const tags = Array.isArray(body.tags)
+      ? body.tags.map((t) => String(t).trim().slice(0, 24)).filter(Boolean).slice(0, 8)
+      : [osVal, 'cpu'];
+
+    const id = sanitizeId(`pc_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`);
+    const machine: LanMachine = {
+      id,
+      name,
+      hostname: String(body.hostname || `${id}.local`).trim().slice(0, 80),
+      lanIp: String(body.lanIp || '192.168.1.120').trim().slice(0, 45),
+      os: osVal,
+      cpuCores,
+      ramGb,
+      gpuName: String(body.gpuName || (vramGb > 0 ? 'Dedicated GPU' : 'Integrated GPU')).trim().slice(0, 60),
+      vramGb,
+      mode: modeVal,
+      isolationMode: isoVal,
+      status: 'online',
+      connectionType: 'simulated',
+      cpuLoadPct: 8,
+      ramLoadPct: 20,
+      tags,
+      slots: [],
+      lastHeartbeat: new Date().toISOString(),
+    };
+    machine.slots = rebalanceMachineSlots(machine, slotCount, modeVal, [
+      'agent_cto',
+      'agent_cpo',
+      'agent_ops',
+      'agent_chief',
+    ]);
+
+    clusterMachines.unshift(machine);
+    res.json({ machine });
+  });
+
+  app.patch('/api/cluster/nodes/:id', (req, res) => {
+    const machine = clusterMachines.find((m) => m.id === req.params.id);
+    if (!machine) {
+      res.status(404).json({ error: '未找到对应的局域网节点。' });
+      return;
+    }
+
+    const body = req.body as Partial<{
+      mode: ClusterNodeMode;
+      isolationMode: IsolationMode;
+      slotCount: number;
+      status: 'online' | 'offline';
+      slotPatch: {
+        slotId: string;
+        name?: string;
+        personaRole?: string;
+        boundAgentId?: string;
+        capabilities?: string[];
+        status?: WorkerSlotStatus;
+      };
+    }>;
+
+    if (body.isolationMode === 'process_sandbox' || body.isolationMode === 'container_cgroup' || body.isolationMode === 'vm_isolated') {
+      machine.isolationMode = body.isolationMode;
+    }
+    if (body.status === 'online' || body.status === 'offline') {
+      machine.status = body.status;
+    }
+
+    const nextMode: ClusterNodeMode =
+      body.mode === 'unified' || body.mode === 'split' || body.mode === 'specialized'
+        ? body.mode
+        : machine.mode;
+    const nextCount =
+      typeof body.slotCount === 'number'
+        ? Math.max(1, Math.min(12, Math.floor(body.slotCount)))
+        : machine.slots.length;
+
+    if (body.mode !== undefined || body.slotCount !== undefined) {
+      machine.mode = nextMode;
+      machine.slots = rebalanceMachineSlots(machine, nextCount, nextMode, [
+        'agent_cto',
+        'agent_cpo',
+        'agent_ops',
+        'agent_chief',
+      ]);
+    }
+
+    if (body.slotPatch && body.slotPatch.slotId) {
+      const slot = machine.slots.find((s) => s.id === body.slotPatch!.slotId);
+      if (slot) {
+        if (typeof body.slotPatch.name === 'string' && body.slotPatch.name.trim()) {
+          slot.name = body.slotPatch.name.trim().slice(0, 64);
+        }
+        if (typeof body.slotPatch.personaRole === 'string' && body.slotPatch.personaRole.trim()) {
+          slot.personaRole = body.slotPatch.personaRole.trim().slice(0, 48);
+        }
+        if (typeof body.slotPatch.boundAgentId === 'string') {
+          slot.boundAgentId = body.slotPatch.boundAgentId.trim().slice(0, 64);
+        }
+        if (Array.isArray(body.slotPatch.capabilities)) {
+          slot.capabilities = body.slotPatch.capabilities
+            .map((c) => String(c).trim().slice(0, 24))
+            .filter(Boolean)
+            .slice(0, 8);
+        }
+        if (body.slotPatch.status === 'idle' || body.slotPatch.status === 'paused') {
+          slot.status = body.slotPatch.status;
+        }
+      }
+    }
+
+    machine.lastHeartbeat = new Date().toISOString();
+    res.json({ machine });
+  });
+
+  app.delete('/api/cluster/nodes/:id', (req, res) => {
+    const idx = clusterMachines.findIndex((m) => m.id === req.params.id);
+    if (idx === -1) {
+      res.status(404).json({ error: '未找到对应的局域网节点。' });
+      return;
+    }
+    clusterMachines.splice(idx, 1);
+    res.json({ ok: true });
+  });
+
+  app.post('/api/cluster/jobs', (req, res) => {
+    const body = req.body as Partial<{
+      title: string;
+      mode: ClusterJobMode;
+      subtasks: Array<{
+        id?: string;
+        title: string;
+        instruction: string;
+        requiredCapabilities?: string[];
+        targetMachineId?: string;
+        targetSlotId?: string;
+        dependsOn?: string[];
+      }>;
+    }>;
+
+    const title = String(body.title || '').trim().slice(0, 120);
+    if (!title) {
+      res.status(400).json({ error: '请填写集群任务名称。' });
+      return;
+    }
+    if (!Array.isArray(body.subtasks) || body.subtasks.length === 0 || body.subtasks.length > 12) {
+      res.status(400).json({ error: '子任务数量需在 1 至 12 个之间。' });
+      return;
+    }
+
+    const mode: ClusterJobMode = body.mode === 'isolated_parallel' ? 'isolated_parallel' : 'cooperative_dag';
+    const busySet = new Set<string>();
+
+    const normalizedSubtasks: ClusterSubTask[] = body.subtasks.map((st, idx) => {
+      const caps = Array.isArray(st.requiredCapabilities)
+        ? st.requiredCapabilities.map((c) => String(c).trim()).filter(Boolean).slice(0, 6)
+        : [];
+      let targetMachineId = String(st.targetMachineId || '').trim();
+      let targetSlotId = String(st.targetSlotId || '').trim();
+
+      if (!targetMachineId || !targetSlotId) {
+        const picked = selectOptimalSlot(clusterMachines, caps, caps.includes('gpu') || caps.includes('max_perf'), busySet);
+        if (picked) {
+          targetMachineId = picked.machineId;
+          targetSlotId = picked.slotId;
+          busySet.add(picked.slotId);
+        }
+      }
+
+      return {
+        id: sanitizeId(st.id || `st_${Date.now()}_${idx + 1}`),
+        title: String(st.title || `子任务 ${idx + 1}`).trim().slice(0, 100),
+        instruction: String(st.instruction || st.title || '').trim().slice(0, 1500),
+        requiredCapabilities: caps,
+        targetMachineId,
+        targetSlotId,
+        dependsOn: mode === 'isolated_parallel' ? [] : (Array.isArray(st.dependsOn) ? st.dependsOn.map(String) : []),
+        status: 'queued',
+        output: '',
+        durationMs: 0,
+      };
+    });
+
+    const dagCheck = computeExecutionWaves(normalizedSubtasks);
+    if (!dagCheck.valid) {
+      res.status(400).json({ error: dagCheck.error || '子任务依赖关系无效。' });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const job: ClusterJob = {
+      id: sanitizeId(`job_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`),
+      title,
+      mode,
+      status: 'queued',
+      subtasks: normalizedSubtasks,
+      finalSummary: '',
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    clusterJobs.unshift(job);
+    res.json({ job });
+  });
+
+  app.post('/api/cluster/jobs/:id/run', async (req, res) => {
+    const job = clusterJobs.find((j) => j.id === req.params.id);
+    if (!job) {
+      res.status(404).json({ error: '未找到对应的集群任务。' });
+      return;
+    }
+
+    const dag = computeExecutionWaves(job.subtasks);
+    if (!dag.valid) {
+      res.status(400).json({ error: dag.error || '任务依赖检查失败。' });
+      return;
+    }
+
+    try {
+      job.status = 'running';
+      job.finalSummary = '';
+      for (const st of job.subtasks) {
+        st.status = 'queued';
+        st.output = '';
+        st.durationMs = 0;
+      }
+
+      const ai = getAiClient();
+      let waitingForRealLanWorker = false;
+
+      for (const wave of dag.waves) {
+        // Execute every subtask in the same wave concurrently on its isolated slot
+        await Promise.all(
+          wave.map(async (st) => {
+            const machine = clusterMachines.find((m) => m.id === st.targetMachineId);
+            const slot = machine?.slots.find((s) => s.id === st.targetSlotId);
+
+            // Real LAN workers pull their own tasks asynchronously via /api/cluster/worker/poll
+            if (machine && machine.connectionType === 'real_lan') {
+              waitingForRealLanWorker = true;
+              return;
+            }
+
+            const startedAt = Date.now();
+            st.status = 'running';
+            if (slot) {
+              slot.status = 'busy';
+              slot.currentTaskId = st.id;
+            }
+
+            const upstreamText = st.dependsOn
+              .map((depId) => job.subtasks.find((s) => s.id === depId))
+              .filter((d): d is ClusterSubTask => Boolean(d && d.output))
+              .map((d) => `【上游节点交付 · ${d.title}】\n${d.output}`)
+              .join('\n\n');
+
+            const hostDesc = machine
+              ? `${machine.name}（${machine.os} · ${machine.cpuCores}核/${machine.ramGb}G${machine.vramGb ? `/${machine.gpuName} ${machine.vramGb}G` : ''} · 隔离模式：${machine.isolationMode}）`
+              : '默认算力节点';
+            const slotDesc = slot
+              ? `${slot.name}（配额 ${slot.cpuQuota}核 / ${slot.ramQuotaGb}GB，工作目录 ${slot.isolationDir}）`
+              : '独立隔离个体';
+
+            const prompt = [
+              `集群任务：${job.title}（模式：${job.mode === 'cooperative_dag' ? '跨机接力协作 DAG' : '多机独立并行'}）`,
+              `当前执行物理机：${hostDesc}`,
+              `当前隔离执行个体：${slotDesc}`,
+              `子任务标题：${st.title}`,
+              `子任务指令：${st.instruction}`,
+              upstreamText ? `前序跨机协作节点输出：\n${upstreamText}` : '本节点为独立首波并行执行，无前序依赖。',
+              '请以该隔离计算个体的视角，直接输出精炼、高密度、可落地的执行结果（120-240字中文 Markdown）。',
+            ].join('\n\n');
+
+            try {
+              const interaction = await runInteractionWithRetry(() =>
+                ai.interactions.create({
+                  model: MODEL,
+                  input: prompt,
+                  system_instruction:
+                    '你是 Lemon 局域网多机集群中的独立计算个体。你只专注于本隔离沙箱内的子任务，输出结构化交付物，若收到上游跨机结果则精准承接整合。',
+                  generation_config: { thinking_level: 'low' },
+                  store: false,
+                })
+              );
+              st.output = interaction.output_text?.trim() || '已完成独立计算交付。';
+              st.status = 'completed';
+            } catch (err) {
+              st.status = 'failed';
+              st.output = err instanceof Error ? err.message : '子任务执行异常。';
+            } finally {
+              st.durationMs = Date.now() - startedAt;
+              if (slot) {
+                slot.status = 'idle';
+                slot.currentTaskId = '';
+                if (st.status === 'completed') slot.completedCount += 1;
+              }
+            }
+          })
+        );
+
+        if (waitingForRealLanWorker) {
+          break;
+        }
+      }
+
+      if (!waitingForRealLanWorker) {
+        const allOutputs = job.subtasks
+          .map((s) => `### ${s.title}\n${s.output}`)
+          .join('\n\n');
+        job.finalSummary = allOutputs;
+        job.status = job.subtasks.some((s) => s.status === 'failed') ? 'failed' : 'completed';
+      }
+      job.updatedAt = new Date().toISOString();
+      res.json({ job });
+    } catch (error) {
+      job.status = 'failed';
+      job.updatedAt = new Date().toISOString();
+      const err = formatApiError(error);
+      res.status(err.status).json({ error: err.message });
+    }
+  });
+
+  app.post('/api/cluster/ai-plan', async (req, res) => {
+    try {
+      const { goal, mode } = req.body as { goal?: string; mode?: ClusterJobMode };
+      if (!goal || typeof goal !== 'string' || !goal.trim()) {
+        res.status(400).json({ error: '请输入需要多台电脑协同完成的目标。' });
+        return;
+      }
+
+      const ai = getAiClient();
+      const topology = clusterMachines
+        .filter((m) => m.status !== 'offline')
+        .map((m) => ({
+          machineId: m.id,
+          name: m.name,
+          os: m.os,
+          hardware: `${m.cpuCores}C/${m.ramGb}G/${m.gpuName}(${m.vramGb}G VRAM)`,
+          mode: m.mode,
+          slots: m.slots
+            .filter((s) => s.status !== 'paused')
+            .map((s) => ({
+              slotId: s.id,
+              name: s.name,
+              role: s.personaRole,
+              capabilities: s.capabilities,
+              cpuQuota: s.cpuQuota,
+            })),
+        }));
+
+      const targetMode: ClusterJobMode =
+        mode === 'isolated_parallel' ? 'isolated_parallel' : 'cooperative_dag';
+
+      const prompt = [
+        `用户目标：${goal.trim().slice(0, 800)}`,
+        `期望编排模式：${targetMode === 'cooperative_dag' ? '跨机接力协作（先多机并行处理，再汇总交付）' : '多机独立并行（各自独立互不影响）'}`,
+        `当前局域网在线电脑与分化个体拓扑：\n${JSON.stringify(topology, null, 2)}`,
+        '请将用户目标拆解为 2-4 个子任务，为每个子任务分配最合适的 machineId 和 slotId（尽量让不同电脑或同一台电脑的不同分化个体并行满载输出）。',
+        '严格返回 JSON 对象：{"title":"任务总标题","subtasks":[{"id":"st_1","title":"子任务标题","instruction":"详细指令","requiredCapabilities":["gpu"],"targetMachineId":"...","targetSlotId":"...","dependsOn":[]}]}',
+      ].join('\n\n');
+
+      const interaction = await runInteractionWithRetry(() =>
+        ai.interactions.create({
+          model: MODEL,
+          input: prompt,
+          system_instruction:
+            '你是 Lemon 分布式多机算力调度器（由 Blueberry 架构师驱动）。只输出合法 JSON，不要附带 Markdown 代码块之外的多余文字。确保 targetMachineId 和 targetSlotId 来自给定拓扑。',
+          generation_config: { thinking_level: 'low' },
+          store: false,
+        })
+      );
+
+      const raw = interaction.output_text || '';
+      const jsonMatch = raw.match(/\{[\s\S]*\}/);
+      if (!jsonMatch) {
+        res.status(502).json({ error: '智能编排结果解析失败，请稍后重试。' });
+        return;
+      }
+      const parsed = JSON.parse(jsonMatch[0]) as {
+        title?: string;
+        subtasks?: Array<{
+          id?: string;
+          title?: string;
+          instruction?: string;
+          requiredCapabilities?: string[];
+          targetMachineId?: string;
+          targetSlotId?: string;
+          dependsOn?: string[];
+        }>;
+      };
+
+      const validSubtasks = (parsed.subtasks || []).slice(0, 6).map((st, idx) => {
+        const machine = clusterMachines.find((m) => m.id === st.targetMachineId);
+        const slot = machine?.slots.find((s) => s.id === st.targetSlotId) || machine?.slots[0];
+        const fallback = selectOptimalSlot(clusterMachines, st.requiredCapabilities || [], false);
+        return {
+          id: sanitizeId(st.id || `st_${idx + 1}`),
+          title: String(st.title || `子任务 ${idx + 1}`).slice(0, 100),
+          instruction: String(st.instruction || goal).slice(0, 1200),
+          requiredCapabilities: Array.isArray(st.requiredCapabilities)
+            ? st.requiredCapabilities.map(String).slice(0, 5)
+            : [],
+          targetMachineId: machine?.id || fallback?.machineId || '',
+          targetSlotId: slot?.id || fallback?.slotId || '',
+          dependsOn: targetMode === 'isolated_parallel' ? [] : (Array.isArray(st.dependsOn) ? st.dependsOn.map(String) : []),
+        };
+      });
+
+      res.json({
+        title: String(parsed.title || goal.trim()).slice(0, 100),
+        mode: targetMode,
+        subtasks: validSubtasks,
+      });
+    } catch (error) {
+      const err = formatApiError(error);
+      res.status(err.status).json({ error: err.message });
+    }
+  });
+
+  // External LAN Worker Daemon Authenticated Endpoints (Go / Node.js)
+  app.post('/api/cluster/worker/register', (req, res) => {
+    if (!verifyWorkerBearer(req)) {
+      res.status(401).json({ error: '节点配对令牌无效或缺失（需要 Authorization: Bearer <LEMON_CLUSTER_TOKEN>）。' });
+      return;
+    }
+
+    const body = req.body as Partial<{
+      name: string;
+      hostname: string;
+      os: string;
+      cpuCores: number;
+      ramGb: number;
+      gpuName: string;
+      vramGb: number;
+      slotCount: number;
+      tags: string[];
+    }>;
+
+    const hostname = String(body.hostname || 'lan-host').trim().slice(0, 80);
+    const name = String(body.name || hostname).trim().slice(0, 64);
+    const rawOs = String(body.os || 'linux').toLowerCase();
+    const osVal: MachineOs = rawOs.includes('darwin') || rawOs.includes('mac')
+      ? 'macos'
+      : rawOs.includes('win')
+        ? 'windows'
+        : 'linux';
+    const cpuCores = Math.max(1, Math.min(256, Math.floor(Number(body.cpuCores) || 4)));
+    const ramGb = Math.max(2, Math.min(2048, Math.floor(Number(body.ramGb) || 16)));
+    const vramGb = Math.max(0, Math.min(512, Math.floor(Number(body.vramGb) || 0)));
+    const slotCount = Math.max(1, Math.min(12, Math.floor(Number(body.slotCount) || 2)));
+    const tags = Array.isArray(body.tags)
+      ? body.tags.map((t) => String(t).trim().slice(0, 24)).filter(Boolean).slice(0, 8)
+      : [osVal, 'lan'];
+
+    const clientIp =
+      (req.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim() ||
+      req.socket.remoteAddress ||
+      '192.168.1.x';
+
+    const existing = clusterMachines.find(
+      (m) => m.connectionType === 'real_lan' && m.hostname === hostname && m.name === name
+    );
+    const modeVal: ClusterNodeMode = slotCount === 1 ? 'unified' : 'split';
+
+    if (existing) {
+      existing.status = 'online';
+      existing.cpuCores = cpuCores;
+      existing.ramGb = ramGb;
+      existing.lanIp = clientIp.slice(0, 45);
+      existing.lastHeartbeat = new Date().toISOString();
+      if (existing.slots.length !== slotCount) {
+        existing.mode = modeVal;
+        existing.slots = rebalanceMachineSlots(existing, slotCount, modeVal);
+      }
+      res.json({ machineId: existing.id, slotIds: existing.slots.map((s) => s.id) });
+      return;
+    }
+
+    const id = sanitizeId(`lan_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`);
+    const machine: LanMachine = {
+      id,
+      name,
+      hostname,
+      lanIp: clientIp.slice(0, 45),
+      os: osVal,
+      cpuCores,
+      ramGb,
+      gpuName: String(body.gpuName || 'Local CPU/GPU').trim().slice(0, 60),
+      vramGb,
+      mode: modeVal,
+      isolationMode: 'process_sandbox',
+      status: 'online',
+      connectionType: 'real_lan',
+      cpuLoadPct: 5,
+      ramLoadPct: 20,
+      tags,
+      slots: [],
+      lastHeartbeat: new Date().toISOString(),
+    };
+    machine.slots = rebalanceMachineSlots(machine, slotCount, modeVal, [
+      'agent_cto',
+      'agent_cpo',
+      'agent_ops',
+      'agent_chief',
+    ]);
+    clusterMachines.unshift(machine);
+    res.json({ machineId: machine.id, slotIds: machine.slots.map((s) => s.id) });
+  });
+
+  app.post('/api/cluster/worker/heartbeat', (req, res) => {
+    if (!verifyWorkerBearer(req)) {
+      res.status(401).json({ error: '无效的集群配对令牌。' });
+      return;
+    }
+    const { machineId, cpuLoad, ramLoad } = req.body as {
+      machineId?: string;
+      cpuLoad?: number;
+      ramLoad?: number;
+    };
+    const machine = clusterMachines.find((m) => m.id === machineId);
+    if (!machine) {
+      res.status(404).json({ error: '节点未注册。' });
+      return;
+    }
+    machine.status = 'online';
+    machine.cpuLoadPct = Math.max(0, Math.min(100, Math.round(Number(cpuLoad) || 0)));
+    machine.ramLoadPct = Math.max(0, Math.min(100, Math.round(Number(ramLoad) || 0)));
+    machine.lastHeartbeat = new Date().toISOString();
+    res.json({ ok: true });
+  });
+
+  app.post('/api/cluster/worker/poll', (req, res) => {
+    if (!verifyWorkerBearer(req)) {
+      res.status(401).json({ error: '无效的集群配对令牌。' });
+      return;
+    }
+    const { machineId, slotId } = req.body as { machineId?: string; slotId?: string };
+    const machine = clusterMachines.find((m) => m.id === machineId);
+    const slot = machine?.slots.find((s) => s.id === slotId);
+    if (!machine || !slot) {
+      res.status(404).json({ error: '节点或分化个体不存在。' });
+      return;
+    }
+    if (slot.status !== 'idle') {
+      res.json({ task: null });
+      return;
+    }
+
+    for (const job of clusterJobs) {
+      if (job.status !== 'running' && job.status !== 'queued') continue;
+      const runnable = getRunnableSubTasks(job);
+      const match = runnable.find(
+        (st) => st.targetMachineId === machineId && (st.targetSlotId === slotId || !st.targetSlotId)
+      );
+      if (match) {
+        match.status = 'running';
+        match.targetSlotId = slot.id;
+        job.status = 'running';
+        slot.status = 'busy';
+        slot.currentTaskId = match.id;
+        const upstreamContext = match.dependsOn
+          .map((depId) => job.subtasks.find((s) => s.id === depId))
+          .filter((d): d is ClusterSubTask => Boolean(d && d.output))
+          .map((d) => `[${d.title}] ${d.output}`)
+          .join('\n\n');
+        res.json({
+          task: {
+            jobId: job.id,
+            subTaskId: match.id,
+            slotId: slot.id,
+            title: match.title,
+            instruction: match.instruction,
+            upstreamContext,
+          },
+        });
+        return;
+      }
+    }
+
+    res.json({ task: null });
+  });
+
+  app.post('/api/cluster/worker/report', (req, res) => {
+    if (!verifyWorkerBearer(req)) {
+      res.status(401).json({ error: '无效的集群配对令牌。' });
+      return;
+    }
+    const { machineId, slotId, jobId, subTaskId, status, output, durationMs } = req.body as {
+      machineId?: string;
+      slotId?: string;
+      jobId?: string;
+      subTaskId?: string;
+      status?: 'completed' | 'failed';
+      output?: string;
+      durationMs?: number;
+    };
+
+    const machine = clusterMachines.find((m) => m.id === machineId);
+    const slot = machine?.slots.find((s) => s.id === slotId);
+    const job = clusterJobs.find((j) => j.id === jobId);
+    const subtask = job?.subtasks.find((s) => s.id === subTaskId);
+
+    if (!job || !subtask) {
+      res.status(404).json({ error: '未找到对应任务记录。' });
+      return;
+    }
+
+    subtask.status = status === 'failed' ? 'failed' : 'completed';
+    subtask.output = String(output || '').slice(0, 8000);
+    subtask.durationMs = Math.max(0, Math.round(Number(durationMs) || 0));
+
+    if (slot) {
+      slot.status = 'idle';
+      slot.currentTaskId = '';
+      if (subtask.status === 'completed') slot.completedCount += 1;
+    }
+
+    const allDone = job.subtasks.every((s) => s.status === 'completed' || s.status === 'failed');
+    if (allDone) {
+      job.status = job.subtasks.some((s) => s.status === 'failed') ? 'failed' : 'completed';
+      job.finalSummary = job.subtasks.map((s) => `### ${s.title}\n${s.output}`).join('\n\n');
+    }
+    job.updatedAt = new Date().toISOString();
+    res.json({ ok: true, jobStatus: job.status });
+  });
+
+  // Mount Vite middleware in dev, or serve static dist in production
+  if (process.env.NODE_ENV === 'production') {
+    const distPath = path.resolve(__dirname, 'dist');
+    app.use(express.static(distPath));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distPath, 'index.html'));
+    });
+  } else {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`Lemon server running on http://0.0.0.0:${PORT}`);
+  });
+}
+
+createServer().catch((error) => {
+  console.error('Failed to start Lemon server:', error);
+  process.exit(1);
+});

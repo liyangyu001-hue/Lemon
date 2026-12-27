@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Lemon 算力工作机</title>
+  <style>
+    * { box-sizing: border-box; font-family: "Segoe UI", system-ui, -apple-system, sans-serif; }
+    body { margin: 0; background: #F7F8FA; color: #0F172A; padding: 20px; }
+    .card { background: #fff; border: 1px solid #E2E8F0; border-radius: 14px; padding: 18px; margin-bottom: 14px; }
+    h1 { font-size: 18px; margin: 0 0 4px; display: flex; align-items: center; gap: 8px; }
+    .sub { font-size: 12px; color: #64748B; margin: 0 0 12px; }
+    label { display: block; font-size: 12px; font-weight: 600; color: #334155; margin: 10px 0 4px; }
+    input[type="text"], input[type="password"], input[type="number"] {
+      width: 100%; padding: 9px 11px; border: 1px solid #CBD5E1; border-radius: 8px; font-size: 13px; background: #F8FAFC;
+    }
+    .row { display: grid; grid-template-columns: 1fr 110px; gap: 10px; }
+    .check { display: flex; align-items: center; gap: 8px; margin-top: 12px; font-size: 12px; color: #334155; cursor: pointer; }
+    .btn { width: 100%; padding: 10px 14px; border: 0; border-radius: 9px; font-size: 13px; font-weight: 600; cursor: pointer; margin-top: 10px; }
+    .btn-primary { background: #2563EB; color: #fff; }
+    .btn-primary:hover { background: #1D4ED8; }
+    .btn-ghost { background: #F1F5F9; color: #334155; }
+    .btn-danger { background: #FEE2E2; color: #B91C1C; }
+    .pill { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; font-size: 11px; font-weight: 600; }
+    .pill-on { background: #DCFCE7; color: #166534; }
+    .pill-off { background: #F1F5F9; color: #475569; }
+    .pill-err { background: #FEE2E2; color: #991B1B; }
+    .dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+    pre { margin: 8px 0 0; padding: 10px; background: #0F172A; color: #E2E8F0; border-radius: 8px; font-size: 11px; max-height: 120px; overflow-y: auto; white-space: pre-wrap; }
+    .err { font-size: 11px; color: #B91C1C; margin-top: 6px; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>🍋 Lemon 算力工作机</h1>
+    <p class="sub">无黑框静默运行，自动向主控台汇报硬件并在后台认领任务</p>
+    <div id="statusBadge" class="pill pill-off"><span class="dot"></span>未连接</div>
+    <div id="errBox" class="err"></div>
+
+    <label for="masterUrl">主控端地址</label>
+    <input id="masterUrl" type="text" placeholder="http://192.168.31.216:3000" />
+
+    <label for="token">连接密钥（LEMON_CLUSTER_TOKEN）</label>
+    <input id="token" type="password" placeholder="KASTUDIO" />
+
+    <div class="row">
+      <div>
+        <label for="name">本机节点名称</label>
+        <input id="name" type="text" placeholder="渲染机-02" />
+      </div>
+      <div>
+        <label for="slots">分化个体数</label>
+        <input id="slots" type="number" min="1" max="12" value="4" />
+      </div>
+    </div>
+
+    <label for="tags">标签（逗号分隔）</label>
+    <input id="tags" type="text" placeholder="windows, render, gpu" />
+
+    <label class="check">
+      <input id="autoLaunch" type="checkbox" />
+      开机自动启动并静默连接（常驻右下角托盘）
+    </label>
+
+    <button id="connectBtn" class="btn btn-primary">连接并常驻托盘</button>
+    <button id="disconnectBtn" class="btn btn-danger" style="display:none;">断开连接</button>
+    <button id="switchHostBtn" class="btn btn-ghost">切换回完整主控台模式</button>
+  </div>
+
+  <div class="card">
+    <strong style="font-size:12px;">最近运行日志</strong>
+    <pre id="logs">等待连接…</pre>
+  </div>
+
+  <script>
+    const api = window.lemonDesktop;
+    const els = {
+      masterUrl: document.getElementById('masterUrl'),
+      token: document.getElementById('token'),
+      name: document.getElementById('name'),
+      slots: document.getElementById('slots'),
+      tags: document.getElementById('tags'),
+      autoLaunch: document.getElementById('autoLaunch'),
+      statusBadge: document.getElementById('statusBadge'),
+      errBox: document.getElementById('errBox'),
+      logs: document.getElementById('logs'),
+      connectBtn: document.getElementById('connectBtn'),
+      disconnectBtn: document.getElementById('disconnectBtn'),
+      switchHostBtn: document.getElementById('switchHostBtn'),
+    };
+
+    function renderStatus(s) {
+      if (!s) return;
+      if (s.connected) {
+        els.statusBadge.className = 'pill pill-on';
+        els.statusBadge.innerHTML = '<span class="dot"></span>已上线 · ' + (s.gpuName || 'CPU') + ' · ' + s.slotCount + ' 个体';
+        els.connectBtn.style.display = 'none';
+        els.disconnectBtn.style.display = 'block';
+      } else if (s.connecting) {
+        els.statusBadge.className = 'pill pill-off';
+        els.statusBadge.innerHTML = '<span class="dot"></span>正在连接…';
+      } else if (s.lastError) {
+        els.statusBadge.className = 'pill pill-err';
+        els.statusBadge.innerHTML = '<span class="dot"></span>连接失败';
+        els.connectBtn.style.display = 'block';
+        els.disconnectBtn.style.display = 'none';
+      } else {
+        els.statusBadge.className = 'pill pill-off';
+        els.statusBadge.innerHTML = '<span class="dot"></span>未连接';
+        els.connectBtn.style.display = 'block';
+        els.disconnectBtn.style.display = 'none';
+      }
+      els.errBox.textContent = s.lastError || '';
+      els.logs.textContent = (s.logs && s.logs.length) ? s.logs.join('\n') : '等待连接…';
+    }
+
+    async function init() {
+      const cfg = await api.getConfig();
+      els.masterUrl.value = cfg.remoteMasterUrl || 'http://192.168.31.216:3000';
+      els.token.value = cfg.remoteToken || '';
+      els.name.value = cfg.workerName || '';
+      els.slots.value = String(cfg.workerSlots || 4);
+      els.tags.value = (cfg.workerTags || []).join(', ');
+      els.autoLaunch.checked = Boolean(cfg.autoLaunch);
+      renderStatus(await api.getWorkerStatus());
+      api.onWorkerStatus(renderStatus);
+    }
+
+    els.connectBtn.onclick = async () => {
+      const cfg = {
+        remoteMasterUrl: els.masterUrl.value.trim(),
+        remoteToken: els.token.value.trim(),
+        workerName: els.name.value.trim(),
+        workerSlots: Number(els.slots.value) || 4,
+        workerTags: els.tags.value.split(/[,，\s]+/).map(s => s.trim()).filter(Boolean),
+        autoLaunch: els.autoLaunch.checked,
+      };
+      await api.saveConfig(cfg);
+      renderStatus(await api.connectWorker(cfg));
+    };
+
+    els.disconnectBtn.onclick = async () => {
+      renderStatus(await api.disconnectWorker());
+    };
+
+    els.autoLaunch.onchange = async () => {
+      await api.setAutoLaunch(els.autoLaunch.checked);
+    };
+
+    els.switchHostBtn.onclick = async () => {
+      await api.switchMode('host');
+    };
+
+    init();
+  </script>
+</body>
+</html>

@@ -26,6 +26,13 @@ import {
   rebalanceMachineSlots,
   selectOptimalSlot,
 } from './src/utils/clusterLogic.ts';
+import {
+  buildPublicSettingsView,
+  EMPTY_RUNTIME_SETTINGS,
+  mergeRuntimeSettings,
+  type RuntimeSettings,
+  type RuntimeSettingsPatch,
+} from './src/utils/settingsLogic.ts';
 import { sanitizeId } from './src/utils/workspaceLogic.ts';
 import type {
   AgentMemoryCategory,
@@ -53,12 +60,12 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT || 3000);
-const MODEL = process.env.GEMINI_MODEL || 'gemini-helium';
+let MODEL = process.env.GEMINI_MODEL || 'gemini-helium';
 
 function getAiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) {
-    throw new Error('未检测到 GEMINI_API_KEY，请在本地 .env 文件或 AI Studio Secrets 中配置后再试。');
+    throw new Error('未检测到 GEMINI_API_KEY，请在左下角「设置」中填入密钥（或配置 .env / Secrets）后再试。');
   }
   return new GoogleGenAI({
     apiKey,
@@ -151,7 +158,55 @@ function buildContextPrompt(ctx?: ContextSummary): string {
   return sections.join('\n\n');
 }
 
-async function createServer() {
+export interface LemonServerOptions {
+  port?: number;
+  host?: string;
+  dataDir?: string;
+  distDir?: string;
+}
+
+export async function startLemonServer(options: LemonServerOptions = {}) {
+  const listenPort = Number(options.port || process.env.PORT || 3000);
+  const listenHost = options.host || '0.0.0.0';
+  const DATA_ROOT = options.dataDir
+    ? path.resolve(options.dataDir)
+    : process.env.LEMON_DATA_DIR
+    ? path.resolve(process.env.LEMON_DATA_DIR)
+    : path.resolve(__dirname, 'data');
+  const DIST_ROOT = options.distDir
+    ? path.resolve(options.distDir)
+    : process.env.LEMON_DIST_DIR
+    ? path.resolve(process.env.LEMON_DIST_DIR)
+    : path.resolve(__dirname, 'dist');
+  const SETTINGS_FILE = path.join(DATA_ROOT, 'settings.json');
+  fs.mkdirSync(DATA_ROOT, { recursive: true });
+
+  function loadSettingsFile(): RuntimeSettings {
+    try {
+      if (!fs.existsSync(SETTINGS_FILE)) return { ...EMPTY_RUNTIME_SETTINGS };
+      const parsed = JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf8')) as Partial<RuntimeSettings>;
+      return mergeRuntimeSettings(EMPTY_RUNTIME_SETTINGS, parsed);
+    } catch {
+      return { ...EMPTY_RUNTIME_SETTINGS };
+    }
+  }
+
+  function applySettingsToEnv(s: RuntimeSettings, overrideExisting = false): void {
+    const keys = Object.keys(EMPTY_RUNTIME_SETTINGS) as Array<keyof RuntimeSettings>;
+    for (const k of keys) {
+      const val = (s[k] || '').trim();
+      if (val && (overrideExisting || !(process.env[k] || '').trim())) {
+        process.env[k] = val;
+      } else if (overrideExisting && !val) {
+        delete process.env[k];
+      }
+    }
+    MODEL = (process.env.GEMINI_MODEL || 'gemini-helium').trim();
+  }
+
+  let runtimeSettings = loadSettingsFile();
+  applySettingsToEnv(runtimeSettings, false);
+
   const app = express();
   app.use(express.json({ limit: '2mb' }));
 
@@ -886,7 +941,7 @@ async function createServer() {
   });
 
   // --- 9. LAN Multi-Machine Cluster Control Plane & Authenticated Worker API ---
-  const CLUSTER_STATE_FILE = path.resolve(__dirname, 'data', 'cluster-state.json');
+  const CLUSTER_STATE_FILE = path.join(DATA_ROOT, 'cluster-state.json');
 
   interface PersistedClusterState {
     pairingToken?: string;
@@ -907,7 +962,7 @@ async function createServer() {
 
   const persistedCluster = loadPersistedClusterState();
   const envClusterToken = (process.env.LEMON_CLUSTER_TOKEN || '').trim();
-  const runtimeClusterToken =
+  let runtimeClusterToken =
     envClusterToken || persistedCluster.pairingToken || crypto.randomBytes(24).toString('hex');
 
   function getClusterNetworkInfo(): ClusterNetworkInfo {
@@ -926,14 +981,57 @@ async function createServer() {
       const bScore = b.startsWith('192.168.') ? 0 : b.startsWith('10.') ? 1 : b.startsWith('172.') ? 2 : 3;
       return aScore - bScore;
     });
-    const lanUrls = ips.map((ip) => `http://${ip}:${PORT}`);
+    const lanUrls = ips.map((ip) => `http://${ip}:${listenPort}`);
     return {
-      port: PORT,
+      port: listenPort,
       lanUrls,
-      primaryUrl: lanUrls[0] || `http://localhost:${PORT}`,
+      primaryUrl: lanUrls[0] || `http://localhost:${listenPort}`,
       hostname: os.hostname(),
     };
   }
+
+  app.get('/api/settings', (_req, res) => {
+    const view = buildPublicSettingsView(runtimeSettings, {
+      GEMINI_API_KEY: process.env.GEMINI_API_KEY,
+      GEMINI_MODEL: process.env.GEMINI_MODEL,
+      LEMON_CLUSTER_TOKEN: process.env.LEMON_CLUSTER_TOKEN || runtimeClusterToken,
+      DEEPSEEK_API_KEY: process.env.DEEPSEEK_API_KEY,
+      DEEPSEEK_BASE_URL: process.env.DEEPSEEK_BASE_URL,
+      OPENAI_API_KEY: process.env.OPENAI_API_KEY,
+      OPENAI_BASE_URL: process.env.OPENAI_BASE_URL,
+      OPENROUTER_API_KEY: process.env.OPENROUTER_API_KEY,
+      OLLAMA_BASE_URL: process.env.OLLAMA_BASE_URL,
+    });
+    res.json({ settings: view, dataDir: DATA_ROOT, networkInfo: getClusterNetworkInfo() });
+  });
+
+  app.post('/api/settings', (req, res) => {
+    try {
+      const patch = (req.body || {}) as RuntimeSettingsPatch;
+      runtimeSettings = mergeRuntimeSettings(runtimeSettings, patch);
+      fs.mkdirSync(path.dirname(SETTINGS_FILE), { recursive: true });
+      fs.writeFileSync(SETTINGS_FILE, JSON.stringify(runtimeSettings, null, 2), 'utf8');
+      applySettingsToEnv(runtimeSettings, true);
+      if (runtimeSettings.LEMON_CLUSTER_TOKEN) {
+        runtimeClusterToken = runtimeSettings.LEMON_CLUSTER_TOKEN;
+        saveClusterState();
+      }
+      const view = buildPublicSettingsView(runtimeSettings, {
+        GEMINI_API_KEY: process.env.GEMINI_API_KEY,
+        GEMINI_MODEL: process.env.GEMINI_MODEL,
+        LEMON_CLUSTER_TOKEN: process.env.LEMON_CLUSTER_TOKEN || runtimeClusterToken,
+        DEEPSEEK_API_KEY: process.env.DEEPSEEK_API_KEY,
+        DEEPSEEK_BASE_URL: process.env.DEEPSEEK_BASE_URL,
+        OPENAI_API_KEY: process.env.OPENAI_API_KEY,
+        OPENAI_BASE_URL: process.env.OPENAI_BASE_URL,
+        OPENROUTER_API_KEY: process.env.OPENROUTER_API_KEY,
+        OLLAMA_BASE_URL: process.env.OLLAMA_BASE_URL,
+      });
+      res.json({ settings: view, dataDir: DATA_ROOT });
+    } catch (error) {
+      res.status(500).json({ error: error instanceof Error ? error.message : '保存设置失败。' });
+    }
+  });
 
   function verifyWorkerBearer(req: express.Request): boolean {
     const auth = req.headers.authorization || '';
@@ -2224,7 +2322,7 @@ async function createServer() {
   });
 
   // --- Per-Agent Isolated Workspaces (Memories / Skills / Files) ---
-  const AGENT_WORKSPACES_ROOT = path.resolve(__dirname, 'data', 'agent-workspaces');
+  const AGENT_WORKSPACES_ROOT = path.join(DATA_ROOT, 'agent-workspaces');
   const VALID_MEMORY_CATEGORIES = new Set<AgentMemoryCategory>([
     'preference',
     'fact',
@@ -2598,10 +2696,9 @@ async function createServer() {
 
   // Mount Vite middleware in dev, or serve static dist in production
   if (process.env.NODE_ENV === 'production') {
-    const distPath = path.resolve(__dirname, 'dist');
-    app.use(express.static(distPath));
+    app.use(express.static(DIST_ROOT));
     app.get('*', (_req, res) => {
-      res.sendFile(path.join(distPath, 'index.html'));
+      res.sendFile(path.join(DIST_ROOT, 'index.html'));
     });
   } else {
     const { createServer: createViteServer } = await import('vite');
@@ -2612,12 +2709,35 @@ async function createServer() {
     app.use(vite.middlewares);
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Lemon server running on http://0.0.0.0:${PORT}`);
+  return await new Promise<{
+    server: import('http').Server;
+    port: number;
+    networkInfo: ClusterNetworkInfo;
+    getClusterToken: () => string;
+    close: () => Promise<void>;
+  }>((resolve, reject) => {
+    const server = app.listen(listenPort, listenHost, () => {
+      const info = getClusterNetworkInfo();
+      console.log(`Lemon server running on http://${listenHost}:${listenPort} (LAN: ${info.primaryUrl})`);
+      resolve({
+        server,
+        port: listenPort,
+        networkInfo: info,
+        getClusterToken: () => runtimeClusterToken,
+        close: () =>
+          new Promise<void>((resClose) => {
+            clearInterval(schedulerTimer);
+            server.close(() => resClose());
+          }),
+      });
+    });
+    server.on('error', reject);
   });
 }
 
-createServer().catch((error) => {
-  console.error('Failed to start Lemon server:', error);
-  process.exit(1);
-});
+if (process.env.LEMON_EMBEDDED !== '1') {
+  startLemonServer().catch((error) => {
+    console.error('Failed to start Lemon server:', error);
+    process.exit(1);
+  });
+}

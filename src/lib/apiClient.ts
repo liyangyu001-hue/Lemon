@@ -280,6 +280,27 @@ export async function triggerAutopilotRule(ruleId: string): Promise<{ job: Clust
   return postJson(`/api/cluster/autopilot/${encodeURIComponent(ruleId)}/trigger`, {});
 }
 
+// --- Runtime Visual Settings API (No manual .env editing needed) ---
+
+import type { PublicSettingsView, RuntimeSettingsPatch } from '../utils/settingsLogic';
+
+export interface SettingsResponse {
+  settings: PublicSettingsView;
+  dataDir: string;
+  networkInfo?: ClusterNetworkInfo;
+}
+
+export async function fetchSettings(): Promise<SettingsResponse> {
+  const res = await fetch('/api/settings');
+  const data = (await res.json().catch(() => ({}))) as { error?: string } & SettingsResponse;
+  if (!res.ok) throw new Error(data.error || `获取设置失败（HTTP ${res.status}）`);
+  return data;
+}
+
+export async function saveSettings(patch: RuntimeSettingsPatch): Promise<SettingsResponse> {
+  return postJson('/api/settings', patch);
+}
+
 export async function fetchClusterState(): Promise<ClusterStateResponse> {
   const res = await fetch('/api/cluster/state');
   const data = (await res.json().catch(() => ({}))) as { error?: string } & ClusterStateResponse;

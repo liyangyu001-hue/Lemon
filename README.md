@@ -30,7 +30,26 @@
 
 ---
 
-## 快速本地启动
+## 桌面软件版（零黑框 · 系统托盘 · 一键分发）
+
+Lemon 已内置 **Electron 双模式桌面壳**，无需安装 Node.js、无需手改 `.env`、关窗口后台照常服务手机：
+
+- **主控台模式（默认）**：双击即开，内嵌后端服务与本机实机算力节点，关窗口缩至右下角系统托盘，手机同一 Wi-Fi 照样访问；左下角 **「设置中心」** 可直接可视化填写 `GEMINI_API_KEY`、Ollama 与集群密钥并热生效。
+- **算力工作机模式（`--worker` 或设置/托盘一键切换）**：将同一个 `Lemon-Portable.exe` 拷到其余 7–8 台电脑，切到「算力工作机模式」填写主控地址与密钥并勾选开机自启，零黑框后台干活。
+
+```bash
+# 本地启动桌面开发模式
+npm run desktop:dev
+
+# 打包 Windows 免安装目录版与单文件绿色便携版（输出至 release/）
+npm run dist:win
+```
+
+推送 `v*` 标签（如 `git tag v1.0.0 && git push --tags`）时，`.github/workflows/release.yml` 会自动编译并发布 **Windows `.exe`** 与 **macOS `.dmg`** 到 GitHub Releases。
+
+---
+
+## 快速本地启动（开发者）
 
 前置环境：**Node.js >= 22**（推荐 **Node.js 24**，可直接运行 TypeScript 单元测试）。
 

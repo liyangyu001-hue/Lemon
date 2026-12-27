@@ -9,8 +9,10 @@ import {
   LogOut,
   MessageSquare,
   Plus,
+  Settings,
 } from 'lucide-react';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { SettingsModal } from './components/SettingsModal';
 import { ChatHubView } from './components/ChatHubView';
 import { NotesView } from './components/NotesView';
 import { ScheduleView } from './components/ScheduleView';
@@ -40,6 +42,7 @@ const NAV_ITEMS: Array<{
 function WorkspaceApp() {
   const store = useWorkspaceStore();
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('chat');
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [companySubTab, setCompanySubTab] = useState<'org' | 'tasks' | 'spaces' | undefined>(undefined);
   const [focusedAgentId, setFocusedAgentId] = useState<string | null>(null);
 
@@ -147,6 +150,14 @@ function WorkspaceApp() {
             </div>
           )}
           <PWAInstallButton />
+          <button
+            type="button"
+            onClick={() => setSettingsOpen(true)}
+            className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap"
+          >
+            <Settings className="w-3.5 h-3.5" />
+            设置中心（密钥 / 托盘）
+          </button>
         </div>
       </aside>
 
@@ -185,6 +196,14 @@ function WorkspaceApp() {
           </span>
           <h1 className="text-sm font-semibold text-slate-700 truncate">{currentNav.label}</h1>
           <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              aria-label="打开设置"
+              onClick={() => setSettingsOpen(true)}
+              className="min-w-[34px] min-h-[34px] flex items-center justify-center text-slate-600 bg-slate-100 rounded-lg shrink-0"
+            >
+              <Settings className="w-4 h-4" />
+            </button>
             <PWAInstallButton compact />
             {store.user ? (
               <button
@@ -325,6 +344,7 @@ function WorkspaceApp() {
         </nav>
       </div>
       <OfflineIndicator />
+      <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />
     </div>
   );
 }

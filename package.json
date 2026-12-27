@@ -4,6 +4,7 @@
   "description": "Lemon — 个人助手、多智能体 AI 公司、蜂巢模型路由与局域网多机算力集群跨端工作台",
   "license": "MIT",
   "type": "module",
+  "main": "dist-electron/main.cjs",
   "repository": {
     "type": "git",
     "url": "https://github.com/liyangyu001-hue/Lemon.git"
@@ -28,9 +29,50 @@
     "start": "tsx server.ts",
     "build": "vite build",
     "preview": "vite preview",
-    "clean": "node -e \"import('fs').then(f=>['dist','dev-dist','server.js'].forEach(p=>f.rmSync(p,{recursive:true,force:true})))\"",
+    "clean": "node -e \"import('fs').then(f=>['dist','dist-electron','dev-dist','release','server.js'].forEach(p=>f.rmSync(p,{recursive:true,force:true})))\"",
     "lint": "tsc --noEmit",
-    "test": "node --test src/utils/*.test.ts"
+    "test": "node --test src/utils/*.test.ts",
+    "build:electron": "vite build && node scripts/build-electron.mjs",
+    "desktop:dev": "npm run build:electron && electron .",
+    "dist:win": "npm run build:electron && electron-builder --win dir portable",
+    "dist:win:installer": "npm run build:electron && electron-builder --win nsis portable"
+  },
+  "build": {
+    "appId": "cn.ka-studio.lemon",
+    "productName": "Lemon",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "dist/**/*",
+      "dist-electron/**/*",
+      "public/**/*",
+      "package.json"
+    ],
+    "extraResources": [],
+    "win": {
+      "target": [
+        "dir",
+        "portable"
+      ],
+      "icon": "build/icon.ico",
+      "signAndEditExecutable": false
+    },
+    "portable": {
+      "artifactName": "Lemon-Portable-${version}.exe"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "artifactName": "Lemon-Setup-${version}.exe"
+    },
+    "mac": {
+      "target": [
+        "dmg"
+      ],
+      "icon": "build/icon.png"
+    }
   },
   "dependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",
@@ -54,6 +96,8 @@
     "@types/react-dom": "^19.3.0",
     "@types/three": "^0.175.0",
     "autoprefixer": "^10.4.21",
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
     "esbuild": "^0.28.0",
     "tailwindcss": "^4.3.3",
     "tsx": "^4.21.0",

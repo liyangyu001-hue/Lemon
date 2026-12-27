@@ -13,6 +13,7 @@ Thumbs.db
 !.env.example
 firebase-applet-config.json
 data/agent-workspaces/
+data/cluster-state.json
 .playwright-cli/
 *.pem
 *.key

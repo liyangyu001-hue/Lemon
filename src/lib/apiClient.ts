@@ -6,8 +6,13 @@ import type {
   AgentSpaceSnapshot,
   AgentSpaceSummary,
   AgentWorkspaceFile,
+  AutopilotPolicy,
+  AutopilotRule,
+  AutopilotScheduleType,
+  ClusterActionType,
   ClusterJob,
   ClusterJobMode,
+  ClusterNetworkInfo,
   ClusterNodeMode,
   CompanyTask,
   CoworkMode,
@@ -201,8 +206,78 @@ export async function dispatchGatewayPayload(params: {
 export interface ClusterStateResponse {
   machines: LanMachine[];
   jobs: ClusterJob[];
+  autopilotRules: AutopilotRule[];
+  networkInfo?: ClusterNetworkInfo;
   pairingToken: string;
   tokenConfiguredViaEnv: boolean;
+}
+
+export async function quickDispatchCluster(params: {
+  goal: string;
+  mode: ClusterJobMode;
+  actionType: ClusterActionType;
+  targetTags?: string[];
+  approvalPolicy: AutopilotPolicy;
+}): Promise<{ job: ClusterJob }> {
+  return postJson('/api/cluster/quick-dispatch', params);
+}
+
+export async function approveClusterJob(jobId: string): Promise<{ job: ClusterJob }> {
+  return postJson(`/api/cluster/jobs/${encodeURIComponent(jobId)}/approve`, {});
+}
+
+export async function rejectClusterJob(jobId: string): Promise<{ job: ClusterJob }> {
+  return postJson(`/api/cluster/jobs/${encodeURIComponent(jobId)}/reject`, {});
+}
+
+export async function createAutopilotRule(params: {
+  name: string;
+  goal: string;
+  mode: ClusterJobMode;
+  actionType: ClusterActionType;
+  targetTags?: string[];
+  scheduleType: AutopilotScheduleType;
+  intervalMinutes: number;
+  dailyTime: string;
+  approvalPolicy: AutopilotPolicy;
+  enabled?: boolean;
+}): Promise<{ rule: AutopilotRule; rules: AutopilotRule[] }> {
+  return postJson('/api/cluster/autopilot', params);
+}
+
+export async function updateAutopilotRule(
+  ruleId: string,
+  updates: Partial<AutopilotRule>
+): Promise<{ rule: AutopilotRule; rules: AutopilotRule[] }> {
+  const res = await fetch(`/api/cluster/autopilot/${encodeURIComponent(ruleId)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(updates),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    error?: string;
+    rule: AutopilotRule;
+    rules: AutopilotRule[];
+  };
+  if (!res.ok) throw new Error(data.error || `更新自治规则失败（HTTP ${res.status}）`);
+  return data;
+}
+
+export async function deleteAutopilotRule(ruleId: string): Promise<{ ok: boolean; rules: AutopilotRule[] }> {
+  const res = await fetch(`/api/cluster/autopilot/${encodeURIComponent(ruleId)}`, {
+    method: 'DELETE',
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    error?: string;
+    ok: boolean;
+    rules: AutopilotRule[];
+  };
+  if (!res.ok) throw new Error(data.error || `删除自治规则失败（HTTP ${res.status}）`);
+  return data;
+}
+
+export async function triggerAutopilotRule(ruleId: string): Promise<{ job: ClusterJob; rule: AutopilotRule }> {
+  return postJson(`/api/cluster/autopilot/${encodeURIComponent(ruleId)}/trigger`, {});
 }
 
 export async function fetchClusterState(): Promise<ClusterStateResponse> {

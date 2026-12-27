@@ -1,10 +1,12 @@
 import 'dotenv/config';
 import crypto from 'crypto';
 import fs from 'fs';
+import os from 'os';
 import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
+import { generateNodeWorkerScript } from './src/lib/clusterDaemonTemplates.ts';
 import {
   buildAgentSpacePromptContext,
   createDefaultAgentSpaceSeed,
@@ -12,6 +14,12 @@ import {
   sanitizeWorkspaceFileName,
   type AgentSpaceSeedMeta,
 } from './src/utils/agentSpaceLogic.ts';
+import {
+  buildFanOutSubTasks,
+  createDefaultAutopilotRules,
+  isAutopilotRuleDue,
+  markStaleRealWorkersOffline,
+} from './src/utils/autopilotLogic.ts';
 import {
   computeExecutionWaves,
   getRunnableSubTasks,
@@ -26,7 +34,12 @@ import type {
   AgentSpaceSnapshot,
   AgentSpaceSummary,
   AgentWorkspaceFile,
+  AutopilotPolicy,
+  AutopilotRule,
+  AutopilotScheduleType,
+  ClusterActionType,
   ClusterJob,
+  ClusterNetworkInfo,
   ClusterJobMode,
   ClusterNodeMode,
   ClusterSubTask,
@@ -873,8 +886,54 @@ async function createServer() {
   });
 
   // --- 9. LAN Multi-Machine Cluster Control Plane & Authenticated Worker API ---
+  const CLUSTER_STATE_FILE = path.resolve(__dirname, 'data', 'cluster-state.json');
+
+  interface PersistedClusterState {
+    pairingToken?: string;
+    machines?: LanMachine[];
+    jobs?: ClusterJob[];
+    autopilotRules?: AutopilotRule[];
+    updatedAt?: string;
+  }
+
+  function loadPersistedClusterState(): PersistedClusterState {
+    try {
+      if (!fs.existsSync(CLUSTER_STATE_FILE)) return {};
+      return JSON.parse(fs.readFileSync(CLUSTER_STATE_FILE, 'utf8')) as PersistedClusterState;
+    } catch {
+      return {};
+    }
+  }
+
+  const persistedCluster = loadPersistedClusterState();
   const envClusterToken = (process.env.LEMON_CLUSTER_TOKEN || '').trim();
-  const runtimeClusterToken = envClusterToken || crypto.randomBytes(24).toString('hex');
+  const runtimeClusterToken =
+    envClusterToken || persistedCluster.pairingToken || crypto.randomBytes(24).toString('hex');
+
+  function getClusterNetworkInfo(): ClusterNetworkInfo {
+    const nets = os.networkInterfaces();
+    const ips: string[] = [];
+    for (const entries of Object.values(nets)) {
+      if (!entries) continue;
+      for (const info of entries) {
+        if (info.family === 'IPv4' && !info.internal) {
+          ips.push(info.address);
+        }
+      }
+    }
+    ips.sort((a, b) => {
+      const aScore = a.startsWith('192.168.') ? 0 : a.startsWith('10.') ? 1 : a.startsWith('172.') ? 2 : 3;
+      const bScore = b.startsWith('192.168.') ? 0 : b.startsWith('10.') ? 1 : b.startsWith('172.') ? 2 : 3;
+      return aScore - bScore;
+    });
+    const lanUrls = ips.map((ip) => `http://${ip}:${PORT}`);
+    return {
+      port: PORT,
+      lanUrls,
+      primaryUrl: lanUrls[0] || `http://localhost:${PORT}`,
+      hostname: os.hostname(),
+    };
+  }
 
   function verifyWorkerBearer(req: express.Request): boolean {
     const auth = req.headers.authorization || '';
@@ -1014,13 +1073,483 @@ async function createServer() {
     },
   ];
 
+  // Restore persisted cluster state so restarts never drop paired PCs or rules
+  if (Array.isArray(persistedCluster.machines) && persistedCluster.machines.length > 0) {
+    clusterMachines.splice(0, clusterMachines.length, ...persistedCluster.machines);
+  }
+  if (Array.isArray(persistedCluster.jobs)) {
+    clusterJobs.splice(0, clusterJobs.length, ...persistedCluster.jobs);
+  }
+  const autopilotRules: AutopilotRule[] =
+    Array.isArray(persistedCluster.autopilotRules) && persistedCluster.autopilotRules.length > 0
+      ? persistedCluster.autopilotRules
+      : createDefaultAutopilotRules();
+
+  function saveClusterState(): void {
+    try {
+      fs.mkdirSync(path.dirname(CLUSTER_STATE_FILE), { recursive: true });
+      fs.writeFileSync(
+        CLUSTER_STATE_FILE,
+        JSON.stringify(
+          {
+            pairingToken: runtimeClusterToken,
+            machines: clusterMachines,
+            jobs: clusterJobs.slice(0, 60),
+            autopilotRules,
+            updatedAt: new Date().toISOString(),
+          },
+          null,
+          2
+        ),
+        'utf8'
+      );
+    } catch {
+      // Non-fatal persistence error
+    }
+  }
+
+  saveClusterState();
+
+  function buildSimulatedHealthReport(machine: LanMachine | undefined): string {
+    if (!machine) return '节点健康巡检完成。';
+    return [
+      `### ${machine.name}（${machine.os} · 演示节点）`,
+      `- 状态：在线（${machine.lanIp}）`,
+      `- CPU：${machine.cpuCores} 核（负载 ${machine.cpuLoadPct}%）`,
+      `- 内存：${machine.ramGb} GB（占用 ${machine.ramLoadPct}%）`,
+      machine.vramGb > 0 ? `- 显卡：${machine.gpuName}（${machine.vramGb} GB VRAM）` : '- 显卡：集成显卡',
+    ].join('\n');
+  }
+
+  async function executeClusterJob(job: ClusterJob): Promise<ClusterJob> {
+    const dag = computeExecutionWaves(job.subtasks);
+    if (!dag.valid) {
+      throw new Error(dag.error || '任务依赖检查失败。');
+    }
+
+    job.status = 'running';
+    job.finalSummary = '';
+    for (const st of job.subtasks) {
+      st.status = 'queued';
+      st.output = '';
+      st.durationMs = 0;
+    }
+
+    const hasGeminiKey = Boolean(process.env.GEMINI_API_KEY?.trim());
+    let waitingForRealLanWorker = false;
+
+    for (const wave of dag.waves) {
+      await Promise.all(
+        wave.map(async (st) => {
+          const machine = clusterMachines.find((m) => m.id === st.targetMachineId);
+          const slot = machine?.slots.find((s) => s.id === st.targetSlotId);
+
+          if (machine && machine.connectionType === 'real_lan') {
+            waitingForRealLanWorker = true;
+            return;
+          }
+
+          const startedAt = Date.now();
+          st.status = 'running';
+          if (slot) {
+            slot.status = 'busy';
+            slot.currentTaskId = st.id;
+          }
+
+          try {
+            if (st.actionType === 'sys_health') {
+              st.output = buildSimulatedHealthReport(machine);
+              st.status = 'completed';
+            } else if (!hasGeminiKey) {
+              st.output = [
+                `[${machine?.name || '演示节点'} / ${slot?.name || '默认个体'}] 已收到指令：「${st.title}」`,
+                `- 动作类型：${st.actionType || 'ai_task'}`,
+                '- 当前未配置 `GEMINI_API_KEY`，演示节点返回本地占位摘要；接入真实局域网电脑后即可直接执行 `sys_health`、`local_ollama` 或白名单脚本。',
+              ].join('\n');
+              st.status = 'completed';
+            } else {
+              const ai = getAiClient();
+              const upstreamText = st.dependsOn
+                .map((depId) => job.subtasks.find((s) => s.id === depId))
+                .filter((d): d is ClusterSubTask => Boolean(d && d.output))
+                .map((d) => `【上游节点交付 · ${d.title}】\n${d.output}`)
+                .join('\n\n');
+
+              const hostDesc = machine
+                ? `${machine.name}（${machine.os} · ${machine.cpuCores}核/${machine.ramGb}G${machine.vramGb ? `/${machine.gpuName} ${machine.vramGb}G` : ''} · 隔离模式：${machine.isolationMode}）`
+                : '默认算力节点';
+              const slotDesc = slot
+                ? `${slot.name}（配额 ${slot.cpuQuota}核 / ${slot.ramQuotaGb}GB，工作目录 ${slot.isolationDir}）`
+                : '独立隔离个体';
+
+              const prompt = [
+                `集群任务：${job.title}（模式：${job.mode === 'cooperative_dag' ? '跨机接力协作 DAG' : '多机独立并行'}）`,
+                `当前执行物理机：${hostDesc}`,
+                `当前隔离执行个体：${slotDesc}`,
+                `子任务标题：${st.title}`,
+                `子任务指令：${st.instruction}`,
+                upstreamText ? `前序跨机协作节点输出：\n${upstreamText}` : '本节点为独立首波并行执行，无前序依赖。',
+                '请以该隔离计算个体的视角，直接输出精炼、高密度、可落地的执行结果（120-240字中文 Markdown）。',
+              ].join('\n\n');
+
+              const interaction = await runInteractionWithRetry(() =>
+                ai.interactions.create({
+                  model: MODEL,
+                  input: prompt,
+                  system_instruction:
+                    '你是 Lemon 局域网多机集群中的独立计算个体。你只专注于本隔离沙箱内的子任务，输出结构化交付物，若收到上游跨机结果则精准承接整合。',
+                  generation_config: { thinking_level: 'low' },
+                  store: false,
+                })
+              );
+              st.output = interaction.output_text?.trim() || '已完成独立计算交付。';
+              st.status = 'completed';
+            }
+          } catch (err) {
+            st.status = 'failed';
+            st.output = err instanceof Error ? err.message : '子任务执行异常。';
+          } finally {
+            st.durationMs = Date.now() - startedAt;
+            if (slot) {
+              slot.status = 'idle';
+              slot.currentTaskId = '';
+              if (st.status === 'completed') slot.completedCount += 1;
+            }
+          }
+        })
+      );
+
+      if (waitingForRealLanWorker) break;
+    }
+
+    if (!waitingForRealLanWorker) {
+      job.finalSummary = job.subtasks.map((s) => `### ${s.title}\n${s.output}`).join('\n\n');
+      job.status = job.subtasks.some((s) => s.status === 'failed') ? 'failed' : 'completed';
+    }
+    job.updatedAt = new Date().toISOString();
+    saveClusterState();
+    return job;
+  }
+
+  async function triggerAutopilotRuleInternal(rule: AutopilotRule): Promise<ClusterJob> {
+    const subtasks = buildFanOutSubTasks({
+      goal: rule.goal,
+      machines: clusterMachines,
+      targetTags: rule.targetTags,
+      mode: rule.mode,
+      actionType: rule.actionType,
+    });
+    const now = new Date().toISOString();
+    const job: ClusterJob = {
+      id: sanitizeId(`auto_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`),
+      title: `[自治] ${rule.name}`,
+      mode: rule.mode,
+      status: rule.approvalPolicy === 'require_approval' ? 'pending_approval' : 'queued',
+      subtasks,
+      finalSummary: '',
+      approvalRequired: rule.approvalPolicy === 'require_approval',
+      sourceRuleId: rule.id,
+      triggerSource: 'autopilot',
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    rule.lastRunAt = now;
+    rule.runCount += 1;
+    rule.updatedAt = now;
+
+    if (subtasks.length === 0) {
+      job.status = 'failed';
+      job.finalSummary = '当前没有在线节点可执行该自治规则。';
+      clusterJobs.unshift(job);
+      saveClusterState();
+      return job;
+    }
+
+    clusterJobs.unshift(job);
+    if (rule.approvalPolicy === 'require_approval') {
+      saveClusterState();
+      return job;
+    }
+    return executeClusterJob(job);
+  }
+
+  let autopilotBusy = false;
+  const schedulerTimer = setInterval(async () => {
+    const changedOffline = markStaleRealWorkersOffline(clusterMachines, Date.now(), 35_000);
+    if (changedOffline > 0) saveClusterState();
+    if (autopilotBusy) return;
+    autopilotBusy = true;
+    try {
+      const now = new Date();
+      for (const rule of autopilotRules) {
+        if (isAutopilotRuleDue(rule, now)) {
+          await triggerAutopilotRuleInternal(rule);
+        }
+      }
+    } catch {
+      // Keep background scheduler resilient
+    } finally {
+      autopilotBusy = false;
+    }
+  }, 30_000);
+  schedulerTimer.unref();
+
+  app.get('/api/cluster/network-info', (_req, res) => {
+    res.json(getClusterNetworkInfo());
+  });
+
+  app.get('/api/cluster/worker/script', (req, res) => {
+    const netInfo = getClusterNetworkInfo();
+    const hostHeader = typeof req.headers.host === 'string' ? req.headers.host.trim() : '';
+    const proto = (req.headers['x-forwarded-proto'] as string)?.split(',')[0]?.trim() || 'http';
+    const controlPlaneUrl =
+      hostHeader && !hostHeader.startsWith('127.0.0.1') && !hostHeader.startsWith('localhost')
+        ? `${proto}://${hostHeader}`
+        : netInfo.primaryUrl;
+    const machineName = typeof req.query.name === 'string' ? req.query.name : 'LAN-PC';
+    const slots = Math.max(1, Math.min(16, Math.floor(Number(req.query.slots) || 2)));
+    const tags = typeof req.query.tags === 'string'
+      ? req.query.tags.split(',').map((t) => t.trim()).filter(Boolean)
+      : ['lan', 'cpu'];
+    const script = generateNodeWorkerScript({
+      controlPlaneUrl,
+      machineName,
+      slots,
+      tags,
+    });
+    res.setHeader('Content-Type', 'text/javascript; charset=utf-8');
+    res.send(script);
+  });
+
   app.get('/api/cluster/state', (_req, res) => {
+    const changed = markStaleRealWorkersOffline(clusterMachines, Date.now(), 35_000);
+    if (changed > 0) saveClusterState();
     res.json({
       machines: clusterMachines,
       jobs: clusterJobs,
+      autopilotRules,
+      networkInfo: getClusterNetworkInfo(),
       pairingToken: runtimeClusterToken,
       tokenConfiguredViaEnv: Boolean(envClusterToken),
     });
+  });
+
+  app.post('/api/cluster/quick-dispatch', async (req, res) => {
+    try {
+      const body = req.body as {
+        goal?: string;
+        mode?: ClusterJobMode;
+        actionType?: ClusterActionType;
+        targetTags?: string[];
+        approvalPolicy?: AutopilotPolicy;
+      };
+      const goal = String(body.goal || '').trim().slice(0, 1000);
+      if (!goal) {
+        res.status(400).json({ error: '请输入要下发给多台电脑的目标指令。' });
+        return;
+      }
+      const mode: ClusterJobMode =
+        body.mode === 'cooperative_dag' ? 'cooperative_dag' : 'isolated_parallel';
+      const actionType: ClusterActionType =
+        body.actionType === 'sys_health' ||
+        body.actionType === 'local_ollama' ||
+        body.actionType === 'allowlisted_script'
+          ? body.actionType
+          : 'ai_task';
+      const approvalPolicy: AutopilotPolicy =
+        body.approvalPolicy === 'require_approval' ? 'require_approval' : 'auto_execute';
+      const targetTags = Array.isArray(body.targetTags)
+        ? body.targetTags.map((t) => String(t).trim()).filter(Boolean)
+        : [];
+
+      const subtasks = buildFanOutSubTasks({
+        goal,
+        machines: clusterMachines,
+        targetTags,
+        mode,
+        actionType,
+      });
+      if (subtasks.length === 0) {
+        res.status(400).json({ error: '当前没有在线电脑节点可执行任务。' });
+        return;
+      }
+
+      const now = new Date().toISOString();
+      const job: ClusterJob = {
+        id: sanitizeId(`qjob_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`),
+        title: goal.slice(0, 72),
+        mode,
+        status: approvalPolicy === 'require_approval' ? 'pending_approval' : 'queued',
+        subtasks,
+        finalSummary: '',
+        approvalRequired: approvalPolicy === 'require_approval',
+        triggerSource: 'mobile_quick',
+        createdAt: now,
+        updatedAt: now,
+      };
+      clusterJobs.unshift(job);
+
+      if (approvalPolicy === 'require_approval') {
+        saveClusterState();
+        res.json({ job });
+        return;
+      }
+
+      const executed = await executeClusterJob(job);
+      res.json({ job: executed });
+    } catch (error) {
+      const err = formatApiError(error);
+      res.status(err.status).json({ error: err.message });
+    }
+  });
+
+  app.post('/api/cluster/jobs/:id/approve', async (req, res) => {
+    const job = clusterJobs.find((j) => j.id === req.params.id);
+    if (!job) {
+      res.status(404).json({ error: '未找到对应任务。' });
+      return;
+    }
+    if (job.status !== 'pending_approval') {
+      res.status(400).json({ error: `任务当前状态为 ${job.status}，无法审批。` });
+      return;
+    }
+    job.approvedAt = new Date().toISOString();
+    job.approvedBy = '创始人';
+    saveClusterState();
+    try {
+      const executed = await executeClusterJob(job);
+      res.json({ job: executed });
+    } catch (error) {
+      const err = formatApiError(error);
+      res.status(err.status).json({ error: err.message });
+    }
+  });
+
+  app.post('/api/cluster/jobs/:id/reject', (req, res) => {
+    const job = clusterJobs.find((j) => j.id === req.params.id);
+    if (!job) {
+      res.status(404).json({ error: '未找到对应任务。' });
+      return;
+    }
+    if (job.status !== 'pending_approval') {
+      res.status(400).json({ error: '仅待审批任务可驳回。' });
+      return;
+    }
+    job.status = 'rejected';
+    job.finalSummary = '已由人工驳回，未向任何电脑节点派发执行。';
+    job.updatedAt = new Date().toISOString();
+    saveClusterState();
+    res.json({ job });
+  });
+
+  app.get('/api/cluster/autopilot', (_req, res) => {
+    res.json({ rules: autopilotRules });
+  });
+
+  app.post('/api/cluster/autopilot', (req, res) => {
+    const body = req.body as Partial<{
+      name: string;
+      goal: string;
+      mode: ClusterJobMode;
+      actionType: ClusterActionType;
+      targetTags: string[];
+      scheduleType: AutopilotScheduleType;
+      intervalMinutes: number;
+      dailyTime: string;
+      approvalPolicy: AutopilotPolicy;
+      enabled: boolean;
+    }>;
+    const name = String(body.name || '').trim().slice(0, 60);
+    const goal = String(body.goal || '').trim().slice(0, 800);
+    if (!name || !goal) {
+      res.status(400).json({ error: '请填写自治规则名称与任务目标。' });
+      return;
+    }
+    const now = new Date().toISOString();
+    const rule: AutopilotRule = {
+      id: sanitizeId(`rule_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`),
+      name,
+      goal,
+      mode: body.mode === 'cooperative_dag' ? 'cooperative_dag' : 'isolated_parallel',
+      actionType:
+        body.actionType === 'sys_health' ||
+        body.actionType === 'local_ollama' ||
+        body.actionType === 'allowlisted_script'
+          ? body.actionType
+          : 'ai_task',
+      targetTags: Array.isArray(body.targetTags)
+        ? body.targetTags.map((t) => String(t).trim()).filter(Boolean).slice(0, 6)
+        : [],
+      scheduleType: body.scheduleType === 'daily_time' ? 'daily_time' : 'interval_minutes',
+      intervalMinutes: Math.max(1, Math.min(1440, Math.floor(Number(body.intervalMinutes) || 30))),
+      dailyTime: /^\d{1,2}:\d{2}$/.test(String(body.dailyTime || '')) ? String(body.dailyTime) : '08:30',
+      approvalPolicy: body.approvalPolicy === 'auto_execute' ? 'auto_execute' : 'require_approval',
+      enabled: Boolean(body.enabled),
+      lastRunAt: '',
+      runCount: 0,
+      createdAt: now,
+      updatedAt: now,
+    };
+    autopilotRules.unshift(rule);
+    saveClusterState();
+    res.json({ rule, rules: autopilotRules });
+  });
+
+  app.patch('/api/cluster/autopilot/:id', (req, res) => {
+    const rule = autopilotRules.find((r) => r.id === req.params.id);
+    if (!rule) {
+      res.status(404).json({ error: '未找到自治规则。' });
+      return;
+    }
+    const body = req.body as Partial<AutopilotRule>;
+    if (typeof body.enabled === 'boolean') rule.enabled = body.enabled;
+    if (typeof body.name === 'string' && body.name.trim()) rule.name = body.name.trim().slice(0, 60);
+    if (typeof body.goal === 'string' && body.goal.trim()) rule.goal = body.goal.trim().slice(0, 800);
+    if (body.approvalPolicy === 'auto_execute' || body.approvalPolicy === 'require_approval') {
+      rule.approvalPolicy = body.approvalPolicy;
+    }
+    if (body.scheduleType === 'daily_time' || body.scheduleType === 'interval_minutes') {
+      rule.scheduleType = body.scheduleType;
+    }
+    if (typeof body.intervalMinutes === 'number') {
+      rule.intervalMinutes = Math.max(1, Math.min(1440, Math.floor(body.intervalMinutes)));
+    }
+    if (typeof body.dailyTime === 'string' && /^\d{1,2}:\d{2}$/.test(body.dailyTime)) {
+      rule.dailyTime = body.dailyTime;
+    }
+    if (Array.isArray(body.targetTags)) {
+      rule.targetTags = body.targetTags.map((t) => String(t).trim()).filter(Boolean).slice(0, 6);
+    }
+    rule.updatedAt = new Date().toISOString();
+    saveClusterState();
+    res.json({ rule, rules: autopilotRules });
+  });
+
+  app.delete('/api/cluster/autopilot/:id', (req, res) => {
+    const idx = autopilotRules.findIndex((r) => r.id === req.params.id);
+    if (idx === -1) {
+      res.status(404).json({ error: '未找到自治规则。' });
+      return;
+    }
+    autopilotRules.splice(idx, 1);
+    saveClusterState();
+    res.json({ ok: true, rules: autopilotRules });
+  });
+
+  app.post('/api/cluster/autopilot/:id/trigger', async (req, res) => {
+    const rule = autopilotRules.find((r) => r.id === req.params.id);
+    if (!rule) {
+      res.status(404).json({ error: '未找到自治规则。' });
+      return;
+    }
+    try {
+      const job = await triggerAutopilotRuleInternal(rule);
+      res.json({ job, rule });
+    } catch (error) {
+      const err = formatApiError(error);
+      res.status(err.status).json({ error: err.message });
+    }
   });
 
   app.post('/api/cluster/nodes', (req, res) => {
@@ -1095,6 +1624,7 @@ async function createServer() {
     ]);
 
     clusterMachines.unshift(machine);
+    saveClusterState();
     res.json({ machine });
   });
 
@@ -1171,6 +1701,7 @@ async function createServer() {
     }
 
     machine.lastHeartbeat = new Date().toISOString();
+    saveClusterState();
     res.json({ machine });
   });
 
@@ -1181,6 +1712,7 @@ async function createServer() {
       return;
     }
     clusterMachines.splice(idx, 1);
+    saveClusterState();
     res.json({ ok: true });
   });
 
@@ -1261,6 +1793,7 @@ async function createServer() {
     };
 
     clusterJobs.unshift(job);
+    saveClusterState();
     res.json({ job });
   });
 
@@ -1372,10 +1905,12 @@ async function createServer() {
         job.status = job.subtasks.some((s) => s.status === 'failed') ? 'failed' : 'completed';
       }
       job.updatedAt = new Date().toISOString();
+      saveClusterState();
       res.json({ job });
     } catch (error) {
       job.status = 'failed';
       job.updatedAt = new Date().toISOString();
+      saveClusterState();
       const err = formatApiError(error);
       res.status(err.status).json({ error: err.message });
     }
@@ -1565,6 +2100,7 @@ async function createServer() {
       'agent_chief',
     ]);
     clusterMachines.unshift(machine);
+    saveClusterState();
     res.json({ machineId: machine.id, slotIds: machine.slots.map((s) => s.id) });
   });
 
@@ -1608,7 +2144,7 @@ async function createServer() {
     }
 
     for (const job of clusterJobs) {
-      if (job.status !== 'running' && job.status !== 'queued') continue;
+      if (job.status !== 'running') continue;
       const runnable = getRunnableSubTasks(job);
       const match = runnable.find(
         (st) => st.targetMachineId === machineId && (st.targetSlotId === slotId || !st.targetSlotId)
@@ -1631,6 +2167,7 @@ async function createServer() {
             slotId: slot.id,
             title: match.title,
             instruction: match.instruction,
+            actionType: match.actionType || 'ai_task',
             upstreamContext,
           },
         });
@@ -1682,6 +2219,7 @@ async function createServer() {
       job.finalSummary = job.subtasks.map((s) => `### ${s.title}\n${s.output}`).join('\n\n');
     }
     job.updatedAt = new Date().toISOString();
+    saveClusterState();
     res.json({ ok: true, jobStatus: job.status });
   });
 

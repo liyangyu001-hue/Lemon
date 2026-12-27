@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react
 import {
   BookmarkPlus,
   Check,
+  Clock,
   Copy,
   Cpu,
   Download,
@@ -15,17 +16,26 @@ import {
   Play,
   Plus,
   RefreshCw,
+  Send,
   Server,
   Shield,
+  ShieldAlert,
+  Smartphone,
   Sparkles,
   Terminal,
   Trash2,
+  XCircle,
   Zap,
 } from 'lucide-react';
 import type {
   AgentConfig,
+  AutopilotPolicy,
+  AutopilotRule,
+  AutopilotScheduleType,
+  ClusterActionType,
   ClusterJob,
   ClusterJobMode,
+  ClusterNetworkInfo,
   ClusterNodeMode,
   IsolationMode,
   LanMachine,
@@ -34,11 +44,18 @@ import type {
 } from '../types';
 import {
   addClusterMachine,
+  approveClusterJob,
+  createAutopilotRule,
   createClusterJob,
+  deleteAutopilotRule,
   deleteClusterMachine,
   fetchClusterState,
+  quickDispatchCluster,
+  rejectClusterJob,
   requestAiClusterPlan,
   runClusterJob,
+  triggerAutopilotRule,
+  updateAutopilotRule,
   updateClusterMachine,
 } from '../lib/apiClient';
 import {
@@ -49,6 +66,7 @@ import {
 import {
   generateGoWorkerScript,
   generateNodeWorkerScript,
+  generateQuickJoinCommands,
 } from '../lib/clusterDaemonTemplates';
 import { AgentAvatar } from './AgentAvatar';
 import { MarkdownView } from './MarkdownView';
@@ -87,14 +105,38 @@ interface SubTaskDraft {
 }
 
 export function ClusterView({ agents, onSaveAsNote }: ClusterViewProps) {
-  const [subTab, setSubTab] = useState<'nodes' | 'dispatch' | 'daemon'>('nodes');
+  const [subTab, setSubTab] = useState<'command' | 'autopilot' | 'nodes' | 'dispatch' | 'daemon'>('command');
   const [machines, setMachines] = useState<LanMachine[]>([]);
   const [jobs, setJobs] = useState<ClusterJob[]>([]);
+  const [autopilotRules, setAutopilotRules] = useState<AutopilotRule[]>([]);
+  const [networkInfo, setNetworkInfo] = useState<ClusterNetworkInfo | null>(null);
   const [pairingToken, setPairingToken] = useState('');
   const [tokenConfiguredViaEnv, setTokenConfiguredViaEnv] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+
+  // Mobile Quick Command State
+  const [quickGoal, setQuickGoal] = useState('');
+  const [quickMode, setQuickMode] = useState<ClusterJobMode>('isolated_parallel');
+  const [quickAction, setQuickAction] = useState<ClusterActionType>('sys_health');
+  const [quickTags, setQuickTags] = useState('');
+  const [quickPolicy, setQuickPolicy] = useState<AutopilotPolicy>('require_approval');
+  const [dispatchingQuick, setDispatchingQuick] = useState(false);
+  const [approvingJobId, setApprovingJobId] = useState<string | null>(null);
+
+  // Autopilot Rule Form
+  const [showRuleForm, setShowRuleForm] = useState(false);
+  const [ruleName, setRuleName] = useState('');
+  const [ruleGoal, setRuleGoal] = useState('');
+  const [ruleAction, setRuleAction] = useState<ClusterActionType>('sys_health');
+  const [ruleMode, setRuleMode] = useState<ClusterJobMode>('isolated_parallel');
+  const [ruleScheduleType, setRuleScheduleType] = useState<AutopilotScheduleType>('interval_minutes');
+  const [ruleInterval, setRuleInterval] = useState(30);
+  const [ruleDailyTime, setRuleDailyTime] = useState('08:30');
+  const [ruleTags, setRuleTags] = useState('');
+  const [rulePolicy, setRulePolicy] = useState<AutopilotPolicy>('require_approval');
+  const [triggeringRuleId, setTriggeringRuleId] = useState<string | null>(null);
 
   // Add Machine Form
   const [showAddMachine, setShowAddMachine] = useState(false);
@@ -121,7 +163,7 @@ export function ClusterView({ agents, onSaveAsNote }: ClusterViewProps) {
   const [runningJobId, setRunningJobId] = useState<string | null>(null);
 
   // Daemon Script Generator
-  const [daemonLang, setDaemonLang] = useState<'go' | 'node'>('go');
+  const [daemonLang, setDaemonLang] = useState<'node' | 'go'>('node');
   const [daemonName, setDaemonName] = useState('书房主力电脑');
   const [daemonSlots, setDaemonSlots] = useState(4);
   const [daemonTags, setDaemonTags] = useState('gpu, python, go');
@@ -139,6 +181,8 @@ export function ClusterView({ agents, onSaveAsNote }: ClusterViewProps) {
       const data = await fetchClusterState();
       setMachines(data.machines);
       setJobs(data.jobs);
+      setAutopilotRules(data.autopilotRules || []);
+      if (data.networkInfo) setNetworkInfo(data.networkInfo);
       setPairingToken(data.pairingToken);
       setTokenConfiguredViaEnv(data.tokenConfiguredViaEnv);
       setError(null);
@@ -149,13 +193,168 @@ export function ClusterView({ agents, onSaveAsNote }: ClusterViewProps) {
     }
   }, []);
 
+  const hasActiveWork = useMemo(
+    () => jobs.some((j) => j.status === 'running' || j.status === 'pending_approval'),
+    [jobs]
+  );
+
   useEffect(() => {
     void refreshState(false);
+  }, [refreshState]);
+
+  useEffect(() => {
+    const ms = hasActiveWork ? 3000 : 8000;
     const timer = window.setInterval(() => {
       void refreshState(true);
-    }, 10000);
+    }, ms);
     return () => window.clearInterval(timer);
-  }, [refreshState]);
+  }, [refreshState, hasActiveWork]);
+
+  const pendingApprovalJobs = useMemo(
+    () => jobs.filter((j) => j.status === 'pending_approval'),
+    [jobs]
+  );
+
+  const handleQuickDispatch = async (
+    override?: Partial<{
+      goal: string;
+      mode: ClusterJobMode;
+      actionType: ClusterActionType;
+      targetTags: string[];
+      approvalPolicy: AutopilotPolicy;
+    }>
+  ) => {
+    const goal = (override?.goal ?? quickGoal).trim();
+    if (!goal) {
+      setError('请先输入要下发给多台电脑的目标指令，或点击快捷模板。');
+      return;
+    }
+    setDispatchingQuick(true);
+    setError(null);
+    try {
+      const tags = override?.targetTags ?? quickTags.split(/[,，\s]+/).map((t) => t.trim()).filter(Boolean);
+      const { job } = await quickDispatchCluster({
+        goal,
+        mode: override?.mode ?? quickMode,
+        actionType: override?.actionType ?? quickAction,
+        targetTags: tags,
+        approvalPolicy: override?.approvalPolicy ?? quickPolicy,
+      });
+      setJobs((prev) => [job, ...prev.filter((j) => j.id !== job.id)]);
+      if (!override?.goal) setQuickGoal('');
+      flashToast(
+        job.status === 'pending_approval'
+          ? `已进入待审批队列（涉及 ${job.subtasks.length} 个节点任务），请在上方确认批准`
+          : job.status === 'completed'
+          ? `已完成多机任务「${job.title}」`
+          : `已下发至真实局域网节点执行中`
+      );
+      await refreshState(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '快速派单失败。');
+    } finally {
+      setDispatchingQuick(false);
+    }
+  };
+
+  const handleApproveJob = async (jobId: string) => {
+    setApprovingJobId(jobId);
+    setError(null);
+    try {
+      const { job } = await approveClusterJob(jobId);
+      setJobs((prev) => prev.map((j) => (j.id === job.id ? job : j)));
+      flashToast(`已批准并启动：${job.title}`);
+      await refreshState(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '审批执行失败。');
+    } finally {
+      setApprovingJobId(null);
+    }
+  };
+
+  const handleRejectJob = async (jobId: string) => {
+    setApprovingJobId(jobId);
+    try {
+      const { job } = await rejectClusterJob(jobId);
+      setJobs((prev) => prev.map((j) => (j.id === job.id ? job : j)));
+      flashToast(`已驳回任务：${job.title}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '驳回失败。');
+    } finally {
+      setApprovingJobId(null);
+    }
+  };
+
+  const handleCreateRule = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!ruleName.trim() || !ruleGoal.trim()) {
+      setError('请填写自治规则名称与目标。');
+      return;
+    }
+    setError(null);
+    try {
+      const res = await createAutopilotRule({
+        name: ruleName.trim(),
+        goal: ruleGoal.trim(),
+        mode: ruleMode,
+        actionType: ruleAction,
+        targetTags: ruleTags.split(/[,，\s]+/).map((t) => t.trim()).filter(Boolean),
+        scheduleType: ruleScheduleType,
+        intervalMinutes: Number(ruleInterval) || 30,
+        dailyTime: ruleDailyTime || '08:30',
+        approvalPolicy: rulePolicy,
+        enabled: true,
+      });
+      setAutopilotRules(res.rules);
+      setRuleName('');
+      setRuleGoal('');
+      setRuleTags('');
+      setShowRuleForm(false);
+      flashToast(`已启用自治规则：${res.rule.name}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '创建自治规则失败。');
+    }
+  };
+
+  const handleToggleRule = async (rule: AutopilotRule) => {
+    try {
+      const res = await updateAutopilotRule(rule.id, { enabled: !rule.enabled });
+      setAutopilotRules(res.rules);
+      flashToast(`${rule.name} 已${!rule.enabled ? '开启' : '暂停'}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '切换规则状态失败。');
+    }
+  };
+
+  const handleTriggerRule = async (rule: AutopilotRule) => {
+    setTriggeringRuleId(rule.id);
+    setError(null);
+    try {
+      const res = await triggerAutopilotRule(rule.id);
+      setJobs((prev) => [res.job, ...prev.filter((j) => j.id !== res.job.id)]);
+      setAutopilotRules((prev) => prev.map((r) => (r.id === res.rule.id ? res.rule : r)));
+      flashToast(
+        res.job.status === 'pending_approval'
+          ? `已触发「${rule.name}」，等待你在手机指挥台审批执行`
+          : `已触发「${rule.name}」`
+      );
+      setSubTab('command');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '触发规则失败。');
+    } finally {
+      setTriggeringRuleId(null);
+    }
+  };
+
+  const handleDeleteRule = async (ruleId: string) => {
+    try {
+      const res = await deleteAutopilotRule(ruleId);
+      setAutopilotRules(res.rules);
+      flashToast('已删除自治规则');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '删除规则失败。');
+    }
+  };
 
   const capacity = useMemo(() => summarizeClusterCapacity(machines, jobs), [machines, jobs]);
 
@@ -332,7 +531,24 @@ export function ClusterView({ agents, onSaveAsNote }: ClusterViewProps) {
   };
 
   const controlPlaneUrl =
-    typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000';
+    networkInfo?.primaryUrl ||
+    (typeof window !== 'undefined' && !window.location.hostname.startsWith('localhost')
+      ? window.location.origin
+      : 'http://localhost:3000');
+
+  const quickJoinCmds = useMemo(() => {
+    const tags = daemonTags
+      .split(/[,，\s]+/)
+      .map((t) => t.trim())
+      .filter(Boolean);
+    return generateQuickJoinCommands({
+      controlPlaneUrl,
+      token: pairingToken,
+      machineName: daemonName,
+      slots: daemonSlots,
+      tags,
+    });
+  }, [controlPlaneUrl, pairingToken, daemonName, daemonSlots, daemonTags]);
 
   const generatedScript = useMemo(() => {
     const tags = daemonTags
@@ -405,39 +621,51 @@ export function ClusterView({ agents, onSaveAsNote }: ClusterViewProps) {
             </p>
           </div>
 
-          <div className="grid grid-cols-3 w-full lg:w-auto lg:inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg shrink-0">
+          <div className="grid grid-cols-2 sm:grid-cols-4 w-full lg:w-auto lg:inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg shrink-0">
+            <button
+              type="button"
+              onClick={() => setSubTab('command')}
+              className={`inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                subTab === 'command' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Smartphone className="w-3.5 h-3.5 shrink-0" />
+              <span>手机指挥台</span>
+              {pendingApprovalJobs.length > 0 && (
+                <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-amber-500 text-white font-semibold">
+                  {pendingApprovalJobs.length}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => setSubTab('autopilot')}
+              className={`inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                subTab === 'autopilot' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Clock className="w-3.5 h-3.5 shrink-0" />
+              <span>自治调度 ({autopilotRules.filter((r) => r.enabled).length})</span>
+            </button>
             <button
               type="button"
               onClick={() => setSubTab('nodes')}
-              className={`inline-flex items-center justify-center gap-1.5 px-2 sm:px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+              className={`inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
                 subTab === 'nodes' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
               }`}
             >
               <Monitor className="w-3.5 h-3.5 shrink-0" />
-              <span className="sm:hidden">节点({machines.length})</span>
-              <span className="hidden sm:inline">电脑节点（{machines.length}）</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setSubTab('dispatch')}
-              className={`inline-flex items-center justify-center gap-1.5 px-2 sm:px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
-                subTab === 'dispatch' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              <Layers className="w-3.5 h-3.5 shrink-0" />
-              <span className="sm:hidden">编排({jobs.length})</span>
-              <span className="hidden sm:inline">跨机编排（{jobs.length}）</span>
+              <span>节点 ({machines.length})</span>
             </button>
             <button
               type="button"
               onClick={() => setSubTab('daemon')}
-              className={`inline-flex items-center justify-center gap-1.5 px-2 sm:px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+              className={`inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
                 subTab === 'daemon' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
               }`}
             >
               <Terminal className="w-3.5 h-3.5 shrink-0" />
-              <span className="sm:hidden">接入脚本</span>
-              <span className="hidden sm:inline">局域网接入脚本</span>
+              <span>30秒接入</span>
             </button>
           </div>
         </div>
@@ -498,7 +726,527 @@ export function ClusterView({ agents, onSaveAsNote }: ClusterViewProps) {
         </div>
       ) : (
         <>
-          {/* TAB 1: LAN MACHINES & DYNAMIC DIFFERENTIATION */}
+          {/* TAB 0: MOBILE MULTI-PC COMMAND CENTER & APPROVAL GATE */}
+          {subTab === 'command' && (
+            <section className="space-y-4">
+              {/* Mobile LAN Access Bar */}
+              <div className="bg-gradient-to-r from-slate-900 to-slate-800 text-white rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="space-y-1 min-w-0">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-amber-300">
+                    <Smartphone className="w-4 h-4" />
+                    手机连同一 Wi-Fi 打开下方地址，即可随时指挥多台电脑（支持添加到主屏幕 PWA）
+                  </div>
+                  <p className="font-mono text-sm sm:text-base font-bold truncate">
+                    {networkInfo?.primaryUrl || controlPlaneUrl}
+                  </p>
+                  <p className="text-[11px] text-slate-300">
+                    外网远程控制可搭配免费组网工具 Tailscale 使用相同端口直连；零公网暴露更安全。
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleCopy('lan_url', networkInfo?.primaryUrl || controlPlaneUrl)}
+                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-white text-slate-900 hover:bg-slate-100 rounded-lg shrink-0"
+                >
+                  {copiedKey === 'lan_url' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                  {copiedKey === 'lan_url' ? '已复制手机地址' : '复制手机访问地址'}
+                </button>
+              </div>
+
+              {/* Approval Gate Queue */}
+              {pendingApprovalJobs.length > 0 && (
+                <div className="bg-amber-50 border border-amber-300 rounded-xl p-4 space-y-3">
+                  <div className="flex items-center gap-2 text-sm font-semibold text-amber-900">
+                    <ShieldAlert className="w-4 h-4 text-amber-600" />
+                    待我审批队列（{pendingApprovalJobs.length} 项）— 确认安全后再派发至电脑执行
+                  </div>
+                  <div className="space-y-2.5">
+                    {pendingApprovalJobs.map((job) => (
+                      <div
+                        key={job.id}
+                        className="bg-white border border-amber-200 rounded-lg p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                      >
+                        <div className="space-y-1 min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-sm font-semibold text-slate-900">{job.title}</span>
+                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 font-medium">
+                              {job.triggerSource === 'autopilot' ? '自治触发' : '手机派单'} · {job.subtasks.length} 个子任务
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-slate-500 truncate">
+                            目标节点：{job.subtasks.map((s) => s.title).join(' / ')}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            disabled={approvingJobId === job.id}
+                            onClick={() => void handleRejectJob(job.id)}
+                            className="inline-flex items-center justify-center gap-1 min-h-[38px] px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg disabled:opacity-50"
+                          >
+                            <XCircle className="w-3.5 h-3.5" />
+                            驳回
+                          </button>
+                          <button
+                            type="button"
+                            disabled={approvingJobId === job.id}
+                            onClick={() => void handleApproveJob(job.id)}
+                            className="inline-flex items-center justify-center gap-1 min-h-[38px] px-3.5 py-1.5 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg disabled:opacity-50"
+                          >
+                            <Check className="w-3.5 h-3.5" />
+                            {approvingJobId === job.id ? '派发中…' : '批准并开工'}
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Mobile One-Tap Quick Dispatch */}
+              <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-sm font-semibold text-slate-900">一句话极速指挥多机干活</h3>
+                  <span className="text-[11px] text-slate-500">自动扇出到所有匹配的在线电脑（支持 7–8+ 台并发）</span>
+                </div>
+
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void handleQuickDispatch({
+                        goal: '采集所有在线电脑的 CPU、内存、显卡显存与运行状态',
+                        actionType: 'sys_health',
+                        mode: 'isolated_parallel',
+                        approvalPolicy: 'auto_execute',
+                        targetTags: [],
+                      })
+                    }
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-lg hover:bg-emerald-100"
+                  >
+                    <Zap className="w-3.5 h-3.5" />
+                    一键全机健康与 GPU 巡检
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void handleQuickDispatch({
+                        goal: '并行整理今日重点任务与风险点，最后由主力机汇总行动清单',
+                        actionType: 'ai_task',
+                        mode: 'cooperative_dag',
+                        approvalPolicy: quickPolicy,
+                        targetTags: [],
+                      })
+                    }
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-blue-50 text-blue-700 border border-blue-200 rounded-lg hover:bg-blue-100"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    一键多机接力汇总
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setQuickAction('local_ollama');
+                      setQuickTags('gpu');
+                      setQuickGoal('请用 3 条要点总结当前显卡节点适合跑的本地 AI 任务');
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-slate-100 text-slate-700 border border-slate-200 rounded-lg hover:bg-slate-200"
+                  >
+                    <Cpu className="w-3.5 h-3.5" />
+                    填充：显卡节点本地 Ollama
+                  </button>
+                </div>
+
+                <textarea
+                  value={quickGoal}
+                  onChange={(e) => setQuickGoal(e.target.value)}
+                  rows={2}
+                  placeholder="输入目标指令，或若选择「安全白名单脚本」请在开头填脚本名（如 backup.py）…"
+                  className="w-full px-3.5 py-2.5 text-sm bg-[#F8FAFC] border border-slate-200 rounded-lg resize-y"
+                />
+
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+                  <select
+                    aria-label="动作类型"
+                    value={quickAction}
+                    onChange={(e) => setQuickAction(e.target.value as ClusterActionType)}
+                    className="min-h-[38px] px-2.5 text-xs bg-[#F8FAFC] border border-slate-200 rounded-lg"
+                  >
+                    <option value="sys_health">真实健康/GPU 巡检</option>
+                    <option value="ai_task">AI 智能协同任务</option>
+                    <option value="local_ollama">本地 Ollama 推理</option>
+                    <option value="allowlisted_script">安全白名单脚本</option>
+                  </select>
+                  <select
+                    aria-label="编排模式"
+                    value={quickMode}
+                    onChange={(e) => setQuickMode(e.target.value as ClusterJobMode)}
+                    className="min-h-[38px] px-2.5 text-xs bg-[#F8FAFC] border border-slate-200 rounded-lg"
+                  >
+                    <option value="isolated_parallel">多机独立并行</option>
+                    <option value="cooperative_dag">跨机接力汇总 DAG</option>
+                  </select>
+                  <select
+                    aria-label="审批策略"
+                    value={quickPolicy}
+                    onChange={(e) => setQuickPolicy(e.target.value as AutopilotPolicy)}
+                    className="min-h-[38px] px-2.5 text-xs bg-[#F8FAFC] border border-slate-200 rounded-lg"
+                  >
+                    <option value="require_approval">需我审批再执行（推荐）</option>
+                    <option value="auto_execute">全自动立即开工</option>
+                  </select>
+                  <input
+                    type="text"
+                    value={quickTags}
+                    onChange={(e) => setQuickTags(e.target.value)}
+                    placeholder="过滤标签，如 gpu（留空全员）"
+                    className="min-h-[38px] px-2.5 text-xs bg-[#F8FAFC] border border-slate-200 rounded-lg"
+                  />
+                </div>
+
+                <div className="flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setSubTab('dispatch')}
+                    className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 hover:text-slate-900 hover:underline"
+                  >
+                    <Layers className="w-3.5 h-3.5" />
+                    打开高级 DAG 依赖编排
+                  </button>
+                  <button
+                    type="button"
+                    disabled={dispatchingQuick}
+                    onClick={() => void handleQuickDispatch()}
+                    className="inline-flex items-center gap-1.5 min-h-[40px] px-5 py-2 text-xs font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-lg disabled:opacity-50"
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    {dispatchingQuick ? '派发中…' : quickPolicy === 'require_approval' ? '提交审批并预览' : '立即下发给电脑'}
+                  </button>
+                </div>
+              </div>
+
+              {/* Multi-PC Compact Grid Matrix (2-col mobile, 4-col desktop for 7-8 PCs) */}
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-sm font-semibold text-slate-900">多机实时状态方阵（{machines.length} 台）</h3>
+                  <button
+                    type="button"
+                    onClick={() => setSubTab('daemon')}
+                    className="text-xs font-medium text-[#2563EB] hover:underline"
+                  >
+                    + 30秒接入更多电脑
+                  </button>
+                </div>
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+                  {machines.map((m) => {
+                    const busy = m.slots.filter((s) => s.status === 'busy').length;
+                    const online = m.status !== 'offline';
+                    return (
+                      <div
+                        key={m.id}
+                        className={`p-3 rounded-xl border bg-white space-y-1.5 ${
+                          online ? 'border-slate-200' : 'border-slate-200 opacity-60'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="inline-flex items-center gap-1.5 min-w-0">
+                            <span
+                              className={`w-2 h-2 rounded-full shrink-0 ${
+                                !online ? 'bg-slate-300' : busy > 0 ? 'bg-amber-500 animate-pulse' : 'bg-emerald-500'
+                              }`}
+                            />
+                            <span className="text-xs font-semibold text-slate-900 truncate">{m.name}</span>
+                          </span>
+                          <span
+                            className={`text-[10px] px-1.5 py-0.5 rounded shrink-0 ${
+                              m.connectionType === 'real_lan'
+                                ? 'bg-emerald-50 text-emerald-700'
+                                : 'bg-slate-100 text-slate-500'
+                            }`}
+                          >
+                            {m.connectionType === 'real_lan' ? '实机' : '演示'}
+                          </span>
+                        </div>
+                        <p className="text-[11px] font-mono text-slate-500 truncate">
+                          {m.cpuCores}C · {m.ramGb}G{m.vramGb > 0 ? ` · ${m.vramGb}G显存` : ''}
+                        </p>
+                        <div className="flex items-center justify-between text-[10px] text-slate-400">
+                          <span>CPU {m.cpuLoadPct}% · 内存 {m.ramLoadPct}%</span>
+                          <span>忙碌 {busy}/{m.slots.length}</span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Recent Job Stream */}
+              <div className="space-y-2.5">
+                <h3 className="text-sm font-semibold text-slate-900">最近执行与回报记录（{jobs.length}）</h3>
+                {jobs.slice(0, 8).map((job) => (
+                  <article key={job.id} className="bg-white border border-slate-200 rounded-xl p-4 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2 min-w-0">
+                        <h4 className="text-sm font-semibold text-slate-900 truncate">{job.title}</h4>
+                        <span
+                          className={`text-[10px] px-2 py-0.5 rounded-full font-medium ${
+                            job.status === 'completed'
+                              ? 'bg-emerald-50 text-emerald-700'
+                              : job.status === 'running'
+                              ? 'bg-blue-50 text-blue-700'
+                              : job.status === 'pending_approval'
+                              ? 'bg-amber-100 text-amber-800'
+                              : job.status === 'rejected'
+                              ? 'bg-slate-200 text-slate-600'
+                              : 'bg-red-50 text-red-700'
+                          }`}
+                        >
+                          {job.status === 'completed'
+                            ? '已完成'
+                            : job.status === 'running'
+                            ? '执行中'
+                            : job.status === 'pending_approval'
+                            ? '待审批'
+                            : job.status === 'rejected'
+                            ? '已驳回'
+                            : job.status === 'failed'
+                            ? '失败'
+                            : '排队中'}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        {job.status === 'queued' && (
+                          <button
+                            type="button"
+                            disabled={runningJobId === job.id}
+                            onClick={() => void handleRunJob(job.id)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-white bg-[#2563EB] rounded-md"
+                          >
+                            <Play className="w-3 h-3" />
+                            执行
+                          </button>
+                        )}
+                        {job.finalSummary && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await onSaveAsNote({
+                                title: `集群汇报：${job.title}`,
+                                content: job.finalSummary,
+                                folder: '架构设计',
+                                tags: ['多机集群'],
+                                pinned: false,
+                                sourceAgent: 'Lemon 集群',
+                              });
+                              flashToast('已归档至知识笔记库');
+                            }}
+                            className="inline-flex items-center gap-1 text-xs font-medium text-[#2563EB] hover:underline"
+                          >
+                            <BookmarkPlus className="w-3.5 h-3.5" />
+                            存笔记
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    {job.finalSummary && (
+                      <div className="p-3 rounded-lg bg-[#F8FAFC] border border-slate-100 max-h-60 overflow-y-auto">
+                        <MarkdownView content={job.finalSummary} />
+                      </div>
+                    )}
+                  </article>
+                ))}
+              </div>
+            </section>
+          )}
+
+          {/* TAB 1: AUTOPILOT SCHEDULER */}
+          {subTab === 'autopilot' && (
+            <section className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-sm font-semibold text-slate-900">自治定时调度（Autopilot）</h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    开启后，后台每 30 秒自动检查到期规则，按策略「全自动执行」或「推到手机审批队列等你点头」。
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowRuleForm((v) => !v)}
+                  className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-1.5 text-xs font-medium text-white bg-slate-900 rounded-lg"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  新建自治规则
+                </button>
+              </div>
+
+              {showRuleForm && (
+                <form
+                  onSubmit={handleCreateRule}
+                  className="bg-white border border-slate-200 rounded-xl p-5 space-y-3"
+                >
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <input
+                      type="text"
+                      value={ruleName}
+                      onChange={(e) => setRuleName(e.target.value)}
+                      placeholder="规则名称（如：晚间素材节点整理）"
+                      className="px-3 py-2 text-xs bg-[#F8FAFC] border border-slate-200 rounded-lg"
+                    />
+                    <input
+                      type="text"
+                      value={ruleTags}
+                      onChange={(e) => setRuleTags(e.target.value)}
+                      placeholder="目标标签（如 gpu, render；留空全员）"
+                      className="px-3 py-2 text-xs bg-[#F8FAFC] border border-slate-200 rounded-lg"
+                    />
+                  </div>
+                  <textarea
+                    value={ruleGoal}
+                    onChange={(e) => setRuleGoal(e.target.value)}
+                    rows={2}
+                    placeholder="定时自动派发给电脑的目标指令…"
+                    className="w-full px-3 py-2 text-xs bg-[#F8FAFC] border border-slate-200 rounded-lg"
+                  />
+                  <div className="grid grid-cols-2 lg:grid-cols-5 gap-2.5">
+                    <select
+                      value={ruleAction}
+                      onChange={(e) => setRuleAction(e.target.value as ClusterActionType)}
+                      className="px-2.5 py-2 text-xs bg-[#F8FAFC] border border-slate-200 rounded-lg"
+                    >
+                      <option value="sys_health">健康/GPU 巡检</option>
+                      <option value="ai_task">AI 协同任务</option>
+                      <option value="local_ollama">本地 Ollama</option>
+                      <option value="allowlisted_script">白名单脚本</option>
+                    </select>
+                    <select
+                      value={ruleMode}
+                      onChange={(e) => setRuleMode(e.target.value as ClusterJobMode)}
+                      className="px-2.5 py-2 text-xs bg-[#F8FAFC] border border-slate-200 rounded-lg"
+                    >
+                      <option value="isolated_parallel">多机并行</option>
+                      <option value="cooperative_dag">跨机接力 DAG</option>
+                    </select>
+                    <select
+                      value={ruleScheduleType}
+                      onChange={(e) => setRuleScheduleType(e.target.value as AutopilotScheduleType)}
+                      className="px-2.5 py-2 text-xs bg-[#F8FAFC] border border-slate-200 rounded-lg"
+                    >
+                      <option value="interval_minutes">每隔 N 分钟</option>
+                      <option value="daily_time">每天固定时间</option>
+                    </select>
+                    {ruleScheduleType === 'interval_minutes' ? (
+                      <input
+                        type="number"
+                        min={1}
+                        max={1440}
+                        value={ruleInterval}
+                        onChange={(e) => setRuleInterval(Number(e.target.value))}
+                        className="px-2.5 py-2 text-xs font-mono bg-[#F8FAFC] border border-slate-200 rounded-lg"
+                        placeholder="分钟"
+                      />
+                    ) : (
+                      <input
+                        type="time"
+                        value={ruleDailyTime}
+                        onChange={(e) => setRuleDailyTime(e.target.value)}
+                        className="px-2.5 py-2 text-xs font-mono bg-[#F8FAFC] border border-slate-200 rounded-lg"
+                      />
+                    )}
+                    <select
+                      value={rulePolicy}
+                      onChange={(e) => setRulePolicy(e.target.value as AutopilotPolicy)}
+                      className="px-2.5 py-2 text-xs bg-[#F8FAFC] border border-slate-200 rounded-lg"
+                    >
+                      <option value="require_approval">需我审批再执行</option>
+                      <option value="auto_execute">全自动执行</option>
+                    </select>
+                  </div>
+                  <div className="flex justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowRuleForm(false)}
+                      className="px-3 py-1.5 text-xs text-slate-600"
+                    >
+                      取消
+                    </button>
+                    <button
+                      type="submit"
+                      className="px-4 py-1.5 text-xs font-medium text-white bg-[#2563EB] rounded-lg"
+                    >
+                      保存并启用
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              <div className="space-y-3">
+                {autopilotRules.map((rule) => (
+                  <div
+                    key={rule.id}
+                    className={`bg-white border rounded-xl p-4 flex flex-col md:flex-row md:items-center justify-between gap-4 ${
+                      rule.enabled ? 'border-emerald-200' : 'border-slate-200'
+                    }`}
+                  >
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h4 className="text-sm font-semibold text-slate-900">{rule.name}</h4>
+                        <span
+                          className={`text-[10px] px-1.5 py-0.5 rounded font-medium ${
+                            rule.approvalPolicy === 'auto_execute'
+                              ? 'bg-emerald-50 text-emerald-700'
+                              : 'bg-amber-50 text-amber-800'
+                          }`}
+                        >
+                          {rule.approvalPolicy === 'auto_execute' ? '全自动' : '需审批'}
+                        </span>
+                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 font-mono">
+                          {rule.scheduleType === 'interval_minutes'
+                            ? `每 ${rule.intervalMinutes} 分钟`
+                            : `每日 ${rule.dailyTime}`}
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-600">{rule.goal}</p>
+                      <p className="text-[11px] text-slate-400">
+                        动作：{rule.actionType} · 目标：{rule.targetTags.length ? rule.targetTags.join('/') : '全部在线电脑'} · 已触发 {rule.runCount} 次
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => void handleToggleRule(rule)}
+                        className={`px-3 py-1.5 text-xs font-medium rounded-lg border ${
+                          rule.enabled
+                            ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                            : 'bg-slate-50 border-slate-200 text-slate-600'
+                        }`}
+                      >
+                        {rule.enabled ? '运行中（点暂停）' : '已暂停（点开启）'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={triggeringRuleId === rule.id}
+                        onClick={() => void handleTriggerRule(rule)}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-lg disabled:opacity-50"
+                      >
+                        <Play className="w-3 h-3" />
+                        立即触发
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`删除规则 ${rule.name}`}
+                        onClick={() => void handleDeleteRule(rule.id)}
+                        className="p-1.5 text-slate-400 hover:text-red-600 border border-slate-200 rounded-lg"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+
+          {/* TAB 2: LAN MACHINES & DYNAMIC DIFFERENTIATION */}
           {subTab === 'nodes' && (
             <section className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1306,8 +2054,57 @@ export function ClusterView({ agents, onSaveAsNote }: ClusterViewProps) {
           )}
 
           {/* TAB 3: REAL LAN DAEMON SCRIPT GENERATOR (GO & NODE.JS) */}
+          {/* TAB 3: DAEMON SCRIPT */}
           {subTab === 'daemon' && (
             <section className="space-y-4">
+              {/* 30-Second One-Line Quick Join Card */}
+              <div className="bg-blue-50/70 border border-blue-200 rounded-xl p-5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-semibold text-slate-900">
+                      30 秒接入新电脑（一行命令上线，自动识别 NVIDIA 显卡）
+                    </h3>
+                    <p className="text-xs text-slate-600 mt-0.5">
+                      先在下方改好电脑名称和个体数，然后复制对应命令到目标电脑终端运行一次，几秒后即会出现在「手机指挥台」。
+                    </p>
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold text-slate-700">Windows PowerShell（粘贴回车即上线）</span>
+                    <button
+                      type="button"
+                      onClick={() => void handleCopy('ps_join', quickJoinCmds.powershell)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium bg-slate-900 text-white rounded-md"
+                    >
+                      {copiedKey === 'ps_join' ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                      {copiedKey === 'ps_join' ? '已复制' : '复制 Windows 命令'}
+                    </button>
+                  </div>
+                  <pre className="p-3 rounded-lg bg-slate-900 text-slate-100 text-[11px] font-mono overflow-x-auto">
+                    <code>{quickJoinCmds.powershell}</code>
+                  </pre>
+                </div>
+
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold text-slate-700">macOS / Linux Bash</span>
+                    <button
+                      type="button"
+                      onClick={() => void handleCopy('sh_join', quickJoinCmds.bash)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium bg-slate-900 text-white rounded-md"
+                    >
+                      {copiedKey === 'sh_join' ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                      {copiedKey === 'sh_join' ? '已复制' : '复制 Mac/Linux 命令'}
+                    </button>
+                  </div>
+                  <pre className="p-3 rounded-lg bg-slate-900 text-slate-100 text-[11px] font-mono overflow-x-auto">
+                    <code>{quickJoinCmds.bash}</code>
+                  </pre>
+                </div>
+              </div>
+
               <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div>

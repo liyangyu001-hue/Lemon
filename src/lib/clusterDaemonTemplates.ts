@@ -199,6 +199,32 @@ func main() {
 `;
 }
 
+export function generateQuickJoinCommands(params: {
+  controlPlaneUrl: string;
+  token: string;
+  machineName: string;
+  slots: number;
+  tags: string[];
+}): { powershell: string; bash: string; scriptUrl: string } {
+  const base = sanitizeLiteral(params.controlPlaneUrl).replace(/\/+$/, '') || 'http://127.0.0.1:3000';
+  const name = sanitizeLiteral(params.machineName) || 'LAN-PC';
+  const slots = Math.max(1, Math.min(16, Math.floor(params.slots || 2)));
+  const tags = params.tags.map((t) => sanitizeLiteral(t)).filter(Boolean).join(',');
+  const token = sanitizeLiteral(params.token);
+  const qs = new URLSearchParams({
+    name,
+    slots: String(slots),
+    tags: tags || 'lan,cpu',
+  }).toString();
+  const scriptUrl = `${base}/api/cluster/worker/script?${qs}`;
+
+  return {
+    scriptUrl,
+    powershell: `$env:LEMON_CLUSTER_TOKEN="${token}"; Invoke-RestMethod "${scriptUrl}" -OutFile "$HOME\\lemon-worker.mjs"; node "$HOME\\lemon-worker.mjs"`,
+    bash: `curl -fsSL "${scriptUrl}" -o "$HOME/lemon-worker.mjs" && LEMON_CLUSTER_TOKEN="${token}" node "$HOME/lemon-worker.mjs"`,
+  };
+}
+
 export function generateNodeWorkerScript(params: {
   controlPlaneUrl: string;
   machineName: string;
@@ -212,17 +238,24 @@ export function generateNodeWorkerScript(params: {
   const tagsLiteral = JSON.stringify(cleanTags.length > 0 ? cleanTags : ['node', 'cpu', 'lan']);
 
   return `// Lemon LAN Cluster Worker Daemon (Node.js 20+, zero dependencies)
+// Capabilities: real sys_health + NVIDIA GPU probe, local Ollama inference, allowlisted local scripts
 // 运行方式:
 //   LEMON_CLUSTER_TOKEN="<配对令牌>" node lemon-worker.mjs
 import os from 'node:os';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+
+const execFileAsync = promisify(execFile);
 
 const CONTROL_PLANE = '${safeUrl}'.replace(/\\/$/, '');
 const MACHINE_NAME = '${safeName}';
 const SLOT_COUNT = ${safeSlots};
 const TAGS = ${tagsLiteral};
 const TOKEN = (process.env.LEMON_CLUSTER_TOKEN || '').trim();
+const OLLAMA_BASE_URL = (process.env.OLLAMA_BASE_URL || 'http://127.0.0.1:11434').replace(/\\/$/, '');
+const OLLAMA_MODEL = process.env.LEMON_OLLAMA_MODEL || 'qwen2.5:14b';
 
 if (!TOKEN) {
   console.error('请先设置环境变量 LEMON_CLUSTER_TOKEN 再启动节点。');
@@ -230,7 +263,29 @@ if (!TOKEN) {
 }
 
 const BASE_DIR = path.resolve(os.homedir(), '.lemon-worker', 'slots');
+const SCRIPTS_DIR = path.resolve(os.homedir(), '.lemon-worker', 'scripts');
 await fs.mkdir(BASE_DIR, { recursive: true });
+await fs.mkdir(SCRIPTS_DIR, { recursive: true });
+
+async function probeNvidiaGpu() {
+  try {
+    const { stdout } = await execFileAsync(
+      'nvidia-smi',
+      ['--query-gpu=name,memory.total,utilization.gpu', '--format=csv,noheader,nounits'],
+      { timeout: 3000 }
+    );
+    const line = stdout.trim().split(/\\r?\\n/)[0];
+    if (!line) return { gpuName: '', vramGb: 0, gpuUtilPct: 0 };
+    const [nameRaw, memMbRaw, utilRaw] = line.split(',').map((s) => s.trim());
+    return {
+      gpuName: nameRaw || 'NVIDIA GPU',
+      vramGb: Math.max(0, Math.round((Number(memMbRaw) || 0) / 1024)),
+      gpuUtilPct: Math.max(0, Math.min(100, Math.round(Number(utilRaw) || 0))),
+    };
+  } catch {
+    return { gpuName: '', vramGb: 0, gpuUtilPct: 0 };
+  }
+}
 
 async function postJson(endpoint, payload) {
   const res = await fetch(\`\${CONTROL_PLANE}\${endpoint}\`, {
@@ -238,13 +293,59 @@ async function postJson(endpoint, payload) {
     headers: {
       'Content-Type': 'application/json',
       Authorization: \`Bearer \${TOKEN}\`,
-      'User-Agent': 'Lemon-LAN-Worker-Node/1.0',
+      'User-Agent': 'Lemon-LAN-Worker-Node/2.0',
     },
     body: JSON.stringify(payload),
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || \`HTTP \${res.status}\`);
   return data;
+}
+
+async function runAllowlistedScript(instruction) {
+  const allowedExts = new Set(['.mjs', '.js', '.py', '.ps1', '.sh']);
+  const firstToken = String(instruction || '').trim().split(/\\s+/)[0] || '';
+  const safeFile = path.basename(firstToken);
+  const ext = path.extname(safeFile).toLowerCase();
+  if (!safeFile || !allowedExts.has(ext)) {
+    const entries = await fs.readdir(SCRIPTS_DIR).catch(() => []);
+    return \`未匹配到白名单脚本（请在指令首词填写脚本名）。当前 \${SCRIPTS_DIR} 中可用脚本：\${entries.length ? entries.join('、') : '空（放入 .mjs/.py/.ps1/.sh 即可）'}\`;
+  }
+  const scriptPath = path.resolve(SCRIPTS_DIR, safeFile);
+  if (!scriptPath.startsWith(SCRIPTS_DIR + path.sep)) {
+    throw new Error('拒绝访问越界脚本路径');
+  }
+  await fs.access(scriptPath);
+  const runner =
+    ext === '.py' ? 'python'
+    : ext === '.ps1' ? 'powershell.exe'
+    : ext === '.sh' ? 'bash'
+    : process.execPath;
+  const args = ext === '.ps1' ? ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', scriptPath] : [scriptPath];
+  const { stdout, stderr } = await execFileAsync(runner, args, { timeout: 60_000, cwd: SCRIPTS_DIR });
+  return [stdout?.trim(), stderr?.trim() ? \`[stderr]\\n\${stderr.trim()}\` : ''].filter(Boolean).join('\\n') || '脚本已执行完成（无标准输出）。';
+}
+
+async function runLocalOllama(prompt) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 45_000);
+  try {
+    const res = await fetch(\`\${OLLAMA_BASE_URL}/api/generate\`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: controller.signal,
+      body: JSON.stringify({ model: OLLAMA_MODEL, prompt, stream: false }),
+    });
+    if (!res.ok) {
+      throw new Error(\`Ollama HTTP \${res.status}\`);
+    }
+    const data = await res.json();
+    return String(data.response || '').trim() || 'Ollama 返回为空。';
+  } catch (err) {
+    return \`未能调用本机 Ollama（\${OLLAMA_BASE_URL} / \${OLLAMA_MODEL}）：\${err.message}\\n提示：请确保该电脑已启动 Ollama 并拉取对应模型，或设置 OLLAMA_BASE_URL / LEMON_OLLAMA_MODEL。\`;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function runIsolatedSlotTask(slotId, task) {
@@ -255,19 +356,52 @@ async function runIsolatedSlotTask(slotId, task) {
     throw new Error('非法沙箱目录');
   }
   await fs.mkdir(slotDir, { recursive: true });
-  const record = [
-    \`Task: \${task.title}\`,
-    \`Instruction: \${task.instruction}\`,
-    \`Upstream: \${task.upstreamContext || '无'}\`,
-    \`Host: \${MACHINE_NAME} (\${os.cpus().length} cores, \${Math.round(os.totalmem() / 1024 ** 3)}GB RAM)\`,
-  ].join('\\n');
-  await fs.writeFile(path.join(slotDir, \`\${path.basename(task.subTaskId)}.txt\`), record, 'utf8');
 
-  return {
-    output: \`[\${MACHINE_NAME} / \${safeSlot}] 已在独立目录(\${slotDir})完成任务「\${task.title}」\`,
-    durationMs: Date.now() - start,
-  };
+  const actionType = task.actionType || 'ai_task';
+  let output = '';
+  let status = 'completed';
+
+  if (actionType === 'sys_health') {
+    const gpu = await probeNvidiaGpu();
+    const totalGb = (os.totalmem() / 1024 ** 3).toFixed(1);
+    const freeGb = (os.freemem() / 1024 ** 3).toFixed(1);
+    const upHours = (os.uptime() / 3600).toFixed(1);
+    output = [
+      \`### 🟢 \${MACHINE_NAME}（\${os.hostname()}）健康报告\`,
+      \`- 系统：\${process.platform} / \${os.arch()} · 运行时长 \${upHours} 小时\`,
+      \`- CPU：\${os.cpus().length} 核 · 负载 \${os.loadavg()[0].toFixed(2)}\`,
+      \`- 内存：剩余 \${freeGb} GB / 总计 \${totalGb} GB\`,
+      gpu.gpuName ? \`- 显卡：\${gpu.gpuName}（\${gpu.vramGb} GB VRAM · 占用 \${gpu.gpuUtilPct}%）\` : '- 显卡：未检测到 NVIDIA GPU（或未安装 nvidia-smi）',
+      \`- 隔离沙箱目录：\\\`\${slotDir}\\\`\`,
+    ].join('\\n');
+  } else if (actionType === 'local_ollama') {
+    const fullPrompt = task.upstreamContext
+      ? \`\${task.instruction}\\n\\n上游节点输入：\\n\${task.upstreamContext}\`
+      : task.instruction;
+    output = await runLocalOllama(fullPrompt);
+  } else if (actionType === 'allowlisted_script') {
+    try {
+      output = await runAllowlistedScript(task.instruction);
+    } catch (err) {
+      status = 'failed';
+      output = \`脚本执行失败：\${err.message}\`;
+    }
+  } else {
+    const record = [
+      \`# \${task.title}\`,
+      \`- 指令：\${task.instruction}\`,
+      \`- 上游：\${task.upstreamContext || '无'}\`,
+      \`- 主机：\${MACHINE_NAME} (\${os.cpus().length} cores, \${Math.round(os.totalmem() / 1024 ** 3)}GB RAM)\`,
+    ].join('\\n');
+    await fs.writeFile(path.join(slotDir, \`\${path.basename(task.subTaskId)}.md\`), record, 'utf8');
+    output = \`[\${MACHINE_NAME} / \${safeSlot}] 已在独立目录(\${slotDir})接收并归档任务「\${task.title}」。\`;
+  }
+
+  return { status, output, durationMs: Date.now() - start };
 }
+
+const initGpu = await probeNvidiaGpu();
+const mergedTags = initGpu.gpuName && !TAGS.includes('gpu') ? [...TAGS, 'gpu'] : TAGS;
 
 const reg = await postJson('/api/cluster/worker/register', {
   name: MACHINE_NAME,
@@ -275,13 +409,15 @@ const reg = await postJson('/api/cluster/worker/register', {
   os: process.platform === 'darwin' ? 'macos' : process.platform === 'win32' ? 'windows' : 'linux',
   cpuCores: os.cpus().length,
   ramGb: Math.max(4, Math.round(os.totalmem() / 1024 ** 3)),
+  gpuName: initGpu.gpuName || 'Local CPU/GPU',
+  vramGb: initGpu.vramGb,
   slotCount: SLOT_COUNT,
-  tags: TAGS,
+  tags: mergedTags,
 });
 
-console.log(\`[Lemon Worker] 已上线: \${MACHINE_NAME} (ID=\${reg.machineId}, 分化个体=\${reg.slotIds.length})\`);
+console.log(\`[Lemon Worker] 已上线: \${MACHINE_NAME} (ID=\${reg.machineId}, GPU=\${initGpu.gpuName || 'CPU'}, 分化个体=\${reg.slotIds.length})\`);
+console.log(\`[Lemon Worker] 白名单脚本目录: \${SCRIPTS_DIR}\`);
 
-// Each slot polls and executes independently without blocking sibling slots
 for (const slotId of reg.slotIds) {
   (async function slotLoop() {
     while (true) {
@@ -297,7 +433,7 @@ for (const slotId of reg.slotIds) {
             slotId,
             jobId: task.jobId,
             subTaskId: task.subTaskId,
-            status: 'completed',
+            status: result.status,
             output: result.output,
             durationMs: result.durationMs,
           });
@@ -310,11 +446,15 @@ for (const slotId of reg.slotIds) {
   })();
 }
 
-setInterval(() => {
+setInterval(async () => {
   const memPct = Math.round(((os.totalmem() - os.freemem()) / os.totalmem()) * 100);
+  const gpu = await probeNvidiaGpu();
+  const cpuPct = gpu.gpuUtilPct > 0
+    ? Math.max(Math.min(95, Math.round((os.loadavg()[0] / Math.max(1, os.cpus().length)) * 100)), Math.round(gpu.gpuUtilPct * 0.6))
+    : Math.min(95, Math.round((os.loadavg()[0] / Math.max(1, os.cpus().length)) * 100));
   postJson('/api/cluster/worker/heartbeat', {
     machineId: reg.machineId,
-    cpuLoad: Math.min(95, Math.round((os.loadavg()[0] / Math.max(1, os.cpus().length)) * 100)),
+    cpuLoad: cpuPct,
     ramLoad: memPct,
   }).catch(() => {});
 }, 8000);

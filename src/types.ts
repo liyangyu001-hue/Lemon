@@ -12,6 +12,9 @@ export type MachineOs = 'windows' | 'macos' | 'linux';
 export type WorkerSlotStatus = 'idle' | 'busy' | 'paused' | 'error';
 export type ClusterJobMode = 'isolated_parallel' | 'cooperative_dag';
 export type SubTaskStatus = 'queued' | 'running' | 'completed' | 'failed';
+export type ClusterActionType = 'ai_task' | 'sys_health' | 'local_ollama' | 'allowlisted_script';
+export type AutopilotScheduleType = 'interval_minutes' | 'daily_time';
+export type AutopilotPolicy = 'auto_execute' | 'require_approval';
 
 export interface WorkerSlot {
   id: string;
@@ -60,17 +63,48 @@ export interface ClusterSubTask {
   status: SubTaskStatus;
   output: string;
   durationMs: number;
+  actionType?: ClusterActionType;
 }
 
 export interface ClusterJob {
   id: string;
   title: string;
   mode: ClusterJobMode;
-  status: 'queued' | 'running' | 'completed' | 'failed';
+  status: 'queued' | 'pending_approval' | 'running' | 'completed' | 'failed' | 'rejected';
   subtasks: ClusterSubTask[];
   finalSummary: string;
+  approvalRequired?: boolean;
+  approvedAt?: string;
+  approvedBy?: string;
+  sourceRuleId?: string;
+  triggerSource?: 'manual' | 'mobile_quick' | 'autopilot';
   createdAt: string;
   updatedAt: string;
+}
+
+export interface AutopilotRule {
+  id: string;
+  name: string;
+  goal: string;
+  mode: ClusterJobMode;
+  actionType: ClusterActionType;
+  targetTags: string[];
+  scheduleType: AutopilotScheduleType;
+  intervalMinutes: number;
+  dailyTime: string;
+  approvalPolicy: AutopilotPolicy;
+  enabled: boolean;
+  lastRunAt: string;
+  runCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ClusterNetworkInfo {
+  port: number;
+  lanUrls: string[];
+  primaryUrl: string;
+  hostname: string;
 }
 
 export interface ServerConnector {

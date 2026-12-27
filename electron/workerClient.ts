@@ -275,7 +275,7 @@ export class LocalLanWorker {
           vramGb: gpu.vramGb,
           slotCount,
           tags: mergedTags,
-          appVersion: '1.2.0',
+          appVersion: '1.2.1',
         }
       );
 
@@ -336,7 +336,7 @@ export class LocalLanWorker {
           machineId: reg.machineId,
           cpuLoad: cpuPct,
           ramLoad: memPct,
-          appVersion: '1.2.0',
+          appVersion: '1.2.1',
         }).catch(() => {});
       }, 8000);
     } catch (err) {

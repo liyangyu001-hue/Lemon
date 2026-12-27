@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard, ipcMain, Menu, nativeImage, shell, Tray } from 'electron';
+import { app, BrowserWindow, clipboard, ipcMain, Menu, nativeImage, session, shell, Tray } from 'electron';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -258,7 +258,12 @@ async function createMainWindow(): Promise<void> {
     }
   } else {
     const port = serverHandle?.port || desktopConfig.port;
-    await mainWindow.loadURL(`http://127.0.0.1:${port}`);
+    // Clear stale Service Workers & CacheStorage on boot while keeping user data / LocalStorage intact
+    await session.defaultSession
+      .clearStorageData({ storages: ['serviceworkers', 'cachestorage'] })
+      .catch(() => {});
+    await session.defaultSession.clearCache().catch(() => {});
+    await mainWindow.loadURL(`http://127.0.0.1:${port}/?appv=${encodeURIComponent(app.getVersion())}`);
   }
 }
 

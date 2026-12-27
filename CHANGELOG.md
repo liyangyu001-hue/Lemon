@@ -2,6 +2,15 @@
 
 All notable changes to **Lemon** are documented in this file following [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.2.1] - 2026-12-27
+
+### Fixed
+- **彻底修复桌面端 / 浏览器升级后仍显示旧版 `v1.0.0` 界面的缓存问题**：
+  - `electron/main.ts`：启动时自动清理残留 `serviceworkers` / `cachestorage` 与 HTTP 缓存（保留 `localStorage`、`IndexedDB` 与 `data/` 设置），并附带 `?appv=<version>` 加载主页面。
+  - `server.ts`：对 `index.html`、`sw.js`、`registerSW.js`、`manifest.webmanifest` 与 SPA 回退响应显式下发 `Cache-Control: no-cache, no-store, must-revalidate`。
+  - `vite.config.ts`：Workbox 开启 `cleanupOutdatedCaches`、`clientsClaim` 与 `skipWaiting`。
+  - `src/main.tsx`：Electron 桌面壳下自动注销历史 Service Worker 并清理 CacheStorage；外部浏览器在新 Service Worker 接管时自动刷新一次。
+
 ## [1.2.0] - 2026-12-27
 
 ### Changed

@@ -1855,12 +1855,12 @@ export async function startLemonServer(options: LemonServerOptions = {}) {
   let releaseLedger: ClusterReleaseLedger =
     persistedCluster.releaseLedger && typeof persistedCluster.releaseLedger === 'object'
       ? {
-          ...createInitialReleaseLedger('1.2.0'),
+          ...createInitialReleaseLedger('1.2.1'),
           ...persistedCluster.releaseLedger,
-          masterVersion: '1.2.0',
-          desiredVersion: '1.2.0',
+          masterVersion: '1.2.1',
+          desiredVersion: '1.2.1',
         }
-      : createInitialReleaseLedger('1.2.0');
+      : createInitialReleaseLedger('1.2.1');
 
   function saveClusterState(): void {
     try {
@@ -3470,8 +3470,23 @@ export async function startLemonServer(options: LemonServerOptions = {}) {
 
   // Mount Vite middleware in dev, or serve static dist in production
   if (process.env.NODE_ENV === 'production') {
-    app.use(express.static(DIST_ROOT));
+    app.use(
+      express.static(DIST_ROOT, {
+        setHeaders: (res, filePath) => {
+          const base = path.basename(filePath);
+          if (
+            base === 'index.html' ||
+            base === 'sw.js' ||
+            base === 'registerSW.js' ||
+            base === 'manifest.webmanifest'
+          ) {
+            res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+          }
+        },
+      })
+    );
     app.get('*', (_req, res) => {
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
       res.sendFile(path.join(DIST_ROOT, 'index.html'));
     });
   } else {

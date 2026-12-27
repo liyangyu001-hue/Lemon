@@ -209,7 +209,10 @@ export function ChatHubView({
     if (!overrideText) setInput('');
 
     const parsed = parseChatCommand(text, agents);
+    setNearBottom(true);
+    setUnreadCount(0);
     onAppendMessage({ role: 'user', content: text });
+    window.requestAnimationFrame(() => scrollToLatest('auto'));
     setLoading(true);
     setStreamingText('');
 
@@ -491,10 +494,10 @@ export function ChatHubView({
   };
 
   return (
-    <div className="flex flex-col xl:flex-row gap-5 xl:h-[calc(100vh-7.25rem)] min-h-[540px]">
+    <div className="flex flex-col xl:flex-row gap-5 xl:h-[calc(100dvh-7.5rem)] xl:min-h-[420px]">
       {/* Main Conversational Canvas (Discord-style viewport-locked shell) */}
-      <section className="relative flex-1 min-w-0 h-[calc(100vh-11rem)] min-h-[480px] xl:h-full flex flex-col bg-white border border-slate-200 rounded-xl overflow-hidden">
-        <div className="flex items-center justify-between gap-4 px-5 py-4 border-b border-slate-200">
+      <section className="relative flex-1 min-w-0 h-[calc(100dvh-9.5rem)] lg:h-[calc(100dvh-7.5rem)] min-h-[380px] xl:h-full flex flex-col bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <div className="shrink-0 flex items-center justify-between gap-4 px-5 py-3.5 border-b border-slate-200">
           <div className="flex items-center gap-3 min-w-0">
             <img
               src="/pwa-192x192.png"
@@ -569,7 +572,7 @@ export function ChatHubView({
 
         {/* Inline Discord-style message search bar */}
         {showSearch && (
-          <div className="px-5 py-2.5 bg-[#F8FAFC] border-b border-slate-200 flex items-center gap-2">
+          <div className="shrink-0 px-5 py-2.5 bg-[#F8FAFC] border-b border-slate-200 flex items-center gap-2">
             <Search className="w-3.5 h-3.5 text-slate-400 shrink-0" />
             <input
               type="text"
@@ -601,7 +604,7 @@ export function ChatHubView({
         {feedback && (
           <div
             role="status"
-            className="mx-5 mt-3 px-3.5 py-2 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg"
+            className="shrink-0 mx-5 mt-3 px-3.5 py-2 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg"
           >
             {feedback}
           </div>
@@ -616,7 +619,7 @@ export function ChatHubView({
             setNearBottom(atBottom);
             if (atBottom && unreadCount > 0) setUnreadCount(0);
           }}
-          className="relative flex-1 overflow-y-auto px-5 py-5 space-y-5"
+          className="relative flex-1 min-h-0 overflow-y-auto px-5 py-5 space-y-5"
         >
           {/* Discord-style load older window button */}
           {hiddenCount > 0 && !searchQuery.trim() && (
@@ -868,7 +871,7 @@ export function ChatHubView({
         )}
 
         {/* Unified Single-Source Command Chips + Prompt Starters + Composer (permanently pinned) */}
-        <div className="shrink-0 border-t border-slate-200 p-4 space-y-2.5 bg-white">
+        <div className="shrink-0 z-10 border-t border-slate-200 p-4 space-y-2.5 bg-white">
           <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
             {quickChips.map((chip) => (
               <button

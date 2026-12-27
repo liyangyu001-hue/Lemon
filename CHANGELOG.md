@@ -2,6 +2,13 @@
 
 All notable changes to **Lemon** are documented in this file following [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.3.1] - 2026-12-27
+
+### Fixed
+- **修复结伴协作室与对话中枢底栏聊天输入框被挤出视口/消失的问题**：
+  - `CollabWorkflowView.tsx`：将「最新群聊汇报汇总」改为默认收起的单行可展开抽屉（展开后限制 `max-h-40 overflow-y-auto`），「贡献统计看板」默认收起且展开后限制 `max-h-40 overflow-y-auto`，顶部栏与底栏添加 `shrink-0`，消息滚动容器补齐 `min-h-0`；群聊启动后强制滚至最新消息，确保 `#cowork-prompt-input` 在任何长汇总下始终常驻可见。
+  - `ChatHubView.tsx`：外层与聊天容器改为 `100dvh` 响应式锁高，顶部栏/搜索栏/Toast 补齐 `shrink-0`，消息流容器补齐 `min-h-0`，发送消息后强制贴底显示，杜绝矮窗口下底栏输入框被裁剪。
+
 ## [1.3.0] - 2026-12-27
 
 ### Added

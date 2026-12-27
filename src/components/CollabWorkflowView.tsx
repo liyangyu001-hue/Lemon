@@ -159,7 +159,8 @@ export function CollabWorkflowView({
   const [agentLiveStates, setAgentLiveStates] = useState<Record<string, AgentLiveState>>({});
   const [activeSpeakerAgentId, setActiveSpeakerAgentId] = useState<string | null>(null);
   const [liveProgress, setLiveProgress] = useState<{ pct: number; label: string } | null>(null);
-  const [showStatsPanel, setShowStatsPanel] = useState(true);
+  const [showStatsPanel, setShowStatsPanel] = useState(false);
+  const [showSummaryPanel, setShowSummaryPanel] = useState(false);
   const [latestSnapshotUrl, setLatestSnapshotUrl] = useState<string | undefined>(undefined);
   const [battleReports, setBattleReports] = useState<BattleReportCard[]>(() => {
     try {
@@ -403,7 +404,14 @@ export function CollabWorkflowView({
     };
 
     const accumulated: CoworkMessage[] = [...activeSession.messages, userMsg];
+    setCwNearBottom(true);
+    setCwUnreadCount(0);
     await onUpdateCowork(activeSession.id, { messages: accumulated });
+    window.requestAnimationFrame(() => {
+      if (coworkScrollRef.current) {
+        coworkScrollRef.current.scrollTop = coworkScrollRef.current.scrollHeight;
+      }
+    });
 
     const controller = new AbortController();
     coworkAbortRef.current = controller;
@@ -972,7 +980,7 @@ export function CollabWorkflowView({
           {/* Right: Active Co-Work Room (Discord-style bounded scrollable channel) */}
           <section
             className={`relative flex-1 min-w-0 bg-white border border-slate-200 rounded-xl overflow-hidden flex flex-col ${
-              showStudio ? 'h-[560px]' : 'h-[calc(100vh-13rem)] min-h-[520px]'
+              showStudio ? 'h-[620px] min-h-[480px]' : 'h-[calc(100dvh-11rem)] min-h-[480px]'
             }`}
           >
             {!activeSession ? (
@@ -981,7 +989,7 @@ export function CollabWorkflowView({
               </div>
             ) : (
               <>
-                <div className="p-5 border-b border-slate-200 space-y-3">
+                <div className="shrink-0 p-4 border-b border-slate-200 space-y-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <h3 className="text-base font-semibold text-slate-900">{activeSession.topic}</h3>
@@ -1158,7 +1166,7 @@ export function CollabWorkflowView({
 
                 {/* Group Chat Executive Summary & Contribution Stats Dashboard */}
                 {showStatsPanel && groupStats && groupStats.totalTurns > 0 && (
-                  <div className="px-5 py-3.5 bg-slate-50/90 border-b border-slate-200 space-y-3">
+                  <div className="shrink-0 max-h-40 overflow-y-auto px-5 py-3 bg-slate-50/90 border-b border-slate-200 space-y-2.5">
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                       <div className="px-3 py-2 rounded-lg bg-white border border-slate-200">
                         <p className="text-[10px] text-slate-500">群聊总发言</p>
@@ -1207,11 +1215,26 @@ export function CollabWorkflowView({
                   </div>
                 )}
 
-                {/* Consensus Summary */}
+                {/* Collapsible Consensus Summary (never pushes composer off-screen) */}
                 {activeSession.summary && (
-                  <div className="px-5 py-3.5 bg-[#F8FAFC] border-b border-slate-200">
-                    <p className="text-xs font-semibold text-slate-800 mb-1.5">最新群聊汇报汇总与行动清单</p>
-                    <MarkdownView content={activeSession.summary} className="text-xs" />
+                  <div className="shrink-0 bg-[#F8FAFC] border-b border-slate-200">
+                    <button
+                      type="button"
+                      onClick={() => setShowSummaryPanel((prev) => !prev)}
+                      className="w-full px-5 py-2 flex items-center justify-between gap-2 text-left hover:bg-slate-100/80 transition-colors"
+                    >
+                      <span className="text-xs font-semibold text-slate-800 truncate">
+                        📋 最新群聊汇报汇总：{activeSession.summary.replace(/[#*`>\s]+/g, ' ').trim().slice(0, 48)}…
+                      </span>
+                      <span className="text-[11px] font-medium text-[#2563EB] shrink-0">
+                        {showSummaryPanel ? '收起汇总' : '展开查看'}
+                      </span>
+                    </button>
+                    {showSummaryPanel && (
+                      <div className="px-5 pb-3 max-h-40 overflow-y-auto border-t border-slate-200/70 pt-2">
+                        <MarkdownView content={activeSession.summary} className="text-xs" />
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -1224,7 +1247,7 @@ export function CollabWorkflowView({
                     setCwNearBottom(atBottom);
                     if (atBottom && cwUnreadCount > 0) setCwUnreadCount(0);
                   }}
-                  className="flex-1 p-5 space-y-4 overflow-y-auto"
+                  className="flex-1 min-h-0 p-5 space-y-4 overflow-y-auto"
                 >
                   {(() => {
                     const filtered = filterChatMessages(activeSession.messages, cwSearchQuery);
@@ -1360,7 +1383,7 @@ export function CollabWorkflowView({
                 {/* Goal Input (permanently pinned) */}
                 <form
                   onSubmit={handleRunCowork}
-                  className="shrink-0 p-4 border-t border-slate-200 flex items-center gap-2 bg-white"
+                  className="shrink-0 z-10 p-4 border-t border-slate-200 flex items-center gap-2 bg-white"
                 >
                   <label htmlFor="cowork-prompt-input" className="sr-only">
                     输入结伴协作任务目标

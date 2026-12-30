@@ -2001,6 +2001,8 @@ dependencies = [
  "moxcms",
  "num-traits",
  "png",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -2172,7 +2174,7 @@ checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
 
 [[package]]
 name = "lemon-desktop"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "lemon-server",
  "lemon-worker",
@@ -2189,7 +2191,7 @@ dependencies = [
 
 [[package]]
 name = "lemon-protocol"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "chrono",
  "ed25519-dalek",
@@ -2205,7 +2207,7 @@ dependencies = [
 
 [[package]]
 name = "lemon-server"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "axum",
  "chrono",
@@ -2236,10 +2238,12 @@ dependencies = [
 
 [[package]]
 name = "lemon-worker"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
+ "base64 0.22.1",
  "chrono",
  "futures-util",
+ "image",
  "lemon-protocol",
  "local-ip-address",
  "mdns-sd",
@@ -2251,6 +2255,7 @@ dependencies = [
  "tokio-tungstenite 0.26.2",
  "tracing",
  "tracing-subscriber",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -5891,6 +5896,21 @@ name = "zmij"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
+
+[[package]]
+name = "zune-core"
+version = "0.5.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7a0c9618cb48dd637f299644aee840956c4e0a4c758e53740bed4f0a780c595a"
+
+[[package]]
+name = "zune-jpeg"
+version = "0.5.19"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e39092388c778273591853da532df6a144145767ed5e4f7ab7c909e1bd59ca15"
+dependencies = [
+ "zune-core",
+]
 
 [[package]]
 name = "zvariant"

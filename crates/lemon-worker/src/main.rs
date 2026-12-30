@@ -16,6 +16,8 @@ fn print_help() {
          \t--name <name>          Display name for this PC\n\
          \t--slots <count>        Worker slot count (default: 4)\n\
          \t--tags <a,b,c>         Comma-separated capability tags\n\
+         \t--allow-screen         Opt-in: allow Master to capture on-demand screen snapshots\n\
+         \t--allow-gui            Opt-in: allow Master to execute validated GUI actions (SendInput)\n\
          \t--identity-dir <path>  Directory for worker-identity.json\n\
          \t--version              Print version\n\
          \t--help                 Show help"
@@ -71,6 +73,12 @@ async fn main() {
                 if let Some(v) = args.get(i) {
                     cfg.tags = v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
                 }
+            }
+            "--allow-screen" => {
+                cfg.screen_enabled = true;
+            }
+            "--allow-gui" => {
+                cfg.gui_control_enabled = true;
             }
             "--identity-dir" => {
                 i += 1;

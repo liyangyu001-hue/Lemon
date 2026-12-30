@@ -234,7 +234,8 @@ async fn handle_ws_connection(
                 match frame {
                     WorkerFrame::Hello {
                         device_id, name, hostname, lan_ip, os, cpu_cores, ram_gb,
-                        gpu_name, vram_gb, slots, tags, app_version, ..
+                        gpu_name, vram_gb, slots, tags, app_version,
+                        local_models, screen_enabled, gui_control_enabled, ..
                     } => {
                         let eff_dev = authed_device_id.clone().or_else(|| if device_id.is_empty() { None } else { Some(device_id) });
                         if let Some(ref did) = eff_dev {
@@ -244,7 +245,11 @@ async fn handle_ws_connection(
                             .as_deref()
                             .map(|d| format!("ws_{}", d.to_lowercase().replace('-', "_")))
                             .unwrap_or_else(|| format!("ws_{}", sanitize_slug(&hostname)));
-                        upsert_ws_machine(&state, &mid, eff_dev.as_deref(), &name, &hostname, &lan_ip, os, cpu_cores, ram_gb, &gpu_name, vram_gb, slots, tags, &app_version).await;
+                        upsert_ws_machine(
+                            &state, &mid, eff_dev.as_deref(), &name, &hostname, &lan_ip, os,
+                            cpu_cores, ram_gb, &gpu_name, vram_gb, slots, tags, &app_version,
+                            local_models, screen_enabled, gui_control_enabled,
+                        ).await;
                         state.live_ws_workers.write().await.insert(
                             mid.clone(),
                             ConnectedWsWorker {
@@ -262,12 +267,36 @@ async fn handle_ws_connection(
                             heartbeat_interval_secs: 10,
                         });
                     }
-                    WorkerFrame::Heartbeat { cpu_load_pct, ram_load_pct, app_version, active_tasks, .. } => {
+                    WorkerFrame::Heartbeat {
+                        cpu_load_pct, ram_load_pct, app_version, active_tasks,
+                        local_models, screen_enabled, gui_control_enabled, health_alerts, ..
+                    } => {
                         if let Some(ref mid) = registered_machine_id {
-                            update_machine_heartbeat(&state, mid, cpu_load_pct, ram_load_pct, &app_version, active_tasks > 0).await;
+                            update_machine_heartbeat(
+                                &state, mid, cpu_load_pct, ram_load_pct, &app_version, active_tasks > 0,
+                                Some((local_models, screen_enabled, gui_control_enabled, health_alerts)),
+                            ).await;
                         }
                         if let Some(ref did) = authed_device_id {
                             state.db.touch_paired_device(did);
+                        }
+                    }
+                    WorkerFrame::LlmProxyResponse { ref request_id, .. } => {
+                        let req_id = request_id.clone();
+                        if let Some(waiter) = state.pending_llm_calls.write().await.remove(&req_id) {
+                            let _ = waiter.send(frame);
+                        }
+                    }
+                    WorkerFrame::ScreenCaptureResponse { ref request_id, .. } => {
+                        let req_id = request_id.clone();
+                        if let Some(waiter) = state.pending_screen_calls.write().await.remove(&req_id) {
+                            let _ = waiter.send(frame);
+                        }
+                    }
+                    WorkerFrame::GuiActionResult { ref request_id, .. } => {
+                        let req_id = request_id.clone();
+                        if let Some(waiter) = state.pending_gui_calls.write().await.remove(&req_id) {
+                            let _ = waiter.send(frame);
                         }
                     }
                     WorkerFrame::TaskAck { job_id, subtask_id } => {
@@ -340,6 +369,9 @@ async fn upsert_ws_machine(
     slots: u32,
     tags: Vec<String>,
     app_version: &str,
+    local_models: Vec<lemon_protocol::ws::LocalModelEntry>,
+    screen_enabled: bool,
+    gui_control_enabled: bool,
 ) {
     let _g = state.cluster_lock.write().await;
     let mut cs = state.load_cluster_state();
@@ -362,6 +394,10 @@ async fn upsert_ws_machine(
         m.app_version = Some(app_version.to_string());
         m.transport = Some("ws".into());
         m.device_id = device_id.map(|s| s.to_string());
+        m.local_models = local_models;
+        m.screen_enabled = screen_enabled;
+        m.gui_control_enabled = gui_control_enabled;
+        m.health_alerts.clear();
     } else {
         cs.machines.insert(0, LanMachine {
             id: mid.to_string(),
@@ -385,12 +421,26 @@ async fn upsert_ws_machine(
             app_version: Some(app_version.to_string()),
             transport: Some("ws".into()),
             device_id: device_id.map(|s| s.to_string()),
+            local_models,
+            screen_enabled,
+            gui_control_enabled,
+            health_alerts: Vec::new(),
         });
     }
     let _ = state.save_cluster_state(&cs);
 }
 
-async fn update_machine_heartbeat(state: &AppState, mid: &str, cpu: f32, ram: f32, app_ver: &str, busy: bool) {
+type HeartbeatCaps = (Vec<lemon_protocol::ws::LocalModelEntry>, bool, bool, Vec<String>);
+
+async fn update_machine_heartbeat(
+    state: &AppState,
+    mid: &str,
+    cpu: f32,
+    ram: f32,
+    app_ver: &str,
+    busy: bool,
+    caps: Option<HeartbeatCaps>,
+) {
     let _g = state.cluster_lock.write().await;
     let mut cs = state.load_cluster_state();
     if let Some(m) = cs.machines.iter_mut().find(|m| m.id == mid) {
@@ -401,6 +451,12 @@ async fn update_machine_heartbeat(state: &AppState, mid: &str, cpu: f32, ram: f3
         m.transport = Some("ws".into());
         if !app_ver.is_empty() {
             m.app_version = Some(app_ver.to_string());
+        }
+        if let Some((models, scr, gui, alerts)) = caps {
+            m.local_models = models;
+            m.screen_enabled = scr;
+            m.gui_control_enabled = gui;
+            m.health_alerts = alerts;
         }
         let _ = state.save_cluster_state(&cs);
     }
@@ -493,7 +549,7 @@ pub async fn get_cluster_state(State(state): State<Arc<AppState>>) -> Json<Value
 pub async fn get_worker_script(State(state): State<Arc<AppState>>) -> Response {
     let primary = state.network_info().primary_url;
     let script = format!(
-        "# Lemon v0.2.0 Rust Worker Quick Join\n# Download lemon-worker.exe (~3 MB) and run:\nlemon-worker.exe --master {primary} --pin <6_DIGIT_PIN>\n"
+        "# Lemon v0.2.1 Rust Worker Quick Join\n# Download lemon-worker.exe (~3-4 MB) and run:\nlemon-worker.exe --master {primary} --pin <6_DIGIT_PIN>\n"
     );
     (StatusCode::OK, [("content-type", "text/plain; charset=utf-8")], script).into_response()
 }
@@ -530,6 +586,10 @@ pub async fn add_node(State(state): State<Arc<AppState>>, Json(body): Json<Value
         app_version: Some(APP_VERSION.to_string()),
         transport: None,
         device_id: None,
+        local_models: Vec::new(),
+        screen_enabled: false,
+        gui_control_enabled: false,
+        health_alerts: Vec::new(),
     };
     cs.machines.push(machine.clone());
     let _ = state.save_cluster_state(&cs);
@@ -921,6 +981,9 @@ pub async fn worker_register(State(state): State<Arc<AppState>>, headers: Header
         body["gpuName"].as_str().unwrap_or(""),
         vram, slots, tags,
         body["appVersion"].as_str().unwrap_or(APP_VERSION),
+        Vec::new(),
+        false,
+        false,
     ).await;
     Json(json!({ "ok": true, "machineId": mid })).into_response()
 }
@@ -933,7 +996,7 @@ pub async fn worker_heartbeat(State(state): State<Arc<AppState>>, headers: Heade
     let cpu = body["cpuLoadPct"].as_f64().unwrap_or(0.0) as f32;
     let ram = body["ramLoadPct"].as_f64().unwrap_or(0.0) as f32;
     let app_ver = body["appVersion"].as_str().unwrap_or("");
-    update_machine_heartbeat(&state, mid, cpu, ram, app_ver, false).await;
+    update_machine_heartbeat(&state, mid, cpu, ram, app_ver, false, None).await;
     Json(json!({ "ok": true })).into_response()
 }
 

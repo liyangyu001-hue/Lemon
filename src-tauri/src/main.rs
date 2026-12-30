@@ -129,6 +129,7 @@ fn main() {
     // Spawn built-in local WebSocket worker connecting directly to loopback master
     let worker_id_dir = data_dir.join("local-worker");
     let host_name = sysinfo::System::host_name().unwrap_or_else(|| "Lemon-Host".into());
+    let initial_policy = app_state.load_remote_policy();
     rt.spawn(async move {
         let cfg = WorkerConfig {
             master_url: Some(format!("http://127.0.0.1:{actual_port}")),
@@ -143,6 +144,9 @@ fn main() {
             ],
             identity_dir: worker_id_dir,
             app_version: env!("CARGO_PKG_VERSION").to_string(),
+            screen_enabled: initial_policy.host_screen_enabled,
+            gui_control_enabled: initial_policy.host_gui_control_enabled,
+            allow_master_policy_toggle: true,
         };
         let state_ref = app_state.clone();
         let cb = Arc::new(move |snap: WorkerStatusSnapshot| {

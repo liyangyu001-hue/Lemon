@@ -7,6 +7,7 @@ pub mod mdns;
 pub mod openapi;
 pub mod push;
 pub mod radar_plaza;
+pub mod remote;
 pub mod reports;
 pub mod sandbox;
 pub mod settings;
@@ -100,6 +101,16 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         // Standard LAN Protocol v1 (WebSocket, mDNS discovery, Ed25519 6-digit PIN pairing)
         .route("/api/v1/cluster/ws", get(cluster::cluster_ws_handler))
         .route("/api/v1/cluster/discovered", get(cluster::get_discovered_peers))
+        // v0.2.1 LAN Local Token Pool (OpenAI-compatible) & Opt-In Remote Screen / GUI Operator
+        .route("/api/v1/llm/pool", get(remote::get_llm_pool))
+        .route("/api/v1/llm/models", get(remote::list_openai_models))
+        .route("/api/v1/llm/chat/completions", post(remote::openai_chat_completions))
+        .route("/v1/models", get(remote::list_openai_models))
+        .route("/v1/chat/completions", post(remote::openai_chat_completions))
+        .route("/api/v1/remote/policy", get(remote::get_remote_policy).post(remote::save_remote_policy))
+        .route("/api/v1/remote/{machine_id}/screenshot", post(remote::capture_remote_screenshot))
+        .route("/api/v1/remote/{machine_id}/gui-action", post(remote::execute_remote_gui_action))
+        .route("/api/v1/remote/{machine_id}/plan-step", post(remote::plan_remote_gui_step))
         .route("/api/v1/pair/pin", post(cluster::create_pairing_pin))
         .route("/api/v1/pair/request", post(cluster::submit_pair_request))
         .route("/api/v1/pair/devices", get(cluster::list_paired_devices))

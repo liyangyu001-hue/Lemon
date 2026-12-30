@@ -191,6 +191,49 @@ pub struct LanMachine {
     pub transport: Option<String>, // "ws" | "http"
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_id: Option<String>,
+    #[serde(default)]
+    pub local_models: Vec<crate::ws::LocalModelEntry>,
+    #[serde(default)]
+    pub screen_enabled: bool,
+    #[serde(default)]
+    pub gui_control_enabled: bool,
+    #[serde(default)]
+    pub health_alerts: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemotePolicyConfig {
+    #[serde(default)]
+    pub lan_token_pool_open: bool,
+    #[serde(default)]
+    pub host_screen_enabled: bool,
+    #[serde(default)]
+    pub host_gui_control_enabled: bool,
+    #[serde(default = "default_gui_mode")]
+    pub gui_mode: String, // "observe" | "step_approval" | "auto_loop"
+    #[serde(default = "default_gui_max_steps")]
+    pub gui_max_steps: u32,
+}
+
+fn default_gui_mode() -> String {
+    "step_approval".to_string()
+}
+
+fn default_gui_max_steps() -> u32 {
+    6
+}
+
+impl Default for RemotePolicyConfig {
+    fn default() -> Self {
+        Self {
+            lan_token_pool_open: false,
+            host_screen_enabled: false,
+            host_gui_control_enabled: false,
+            gui_mode: default_gui_mode(),
+            gui_max_steps: default_gui_max_steps(),
+        }
+    }
 }
 
 fn default_four() -> u32 {

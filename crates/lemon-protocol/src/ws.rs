@@ -4,6 +4,61 @@ use crate::types::{ClusterActionType, MachineOs};
 
 pub const PROTOCOL_VERSION: u32 = 1;
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalModelEntry {
+    pub id: String,
+    pub provider: String, // "ollama" | "lm_studio"
+    #[serde(default)]
+    pub size_mb: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum GuiAction {
+    /// Coordinates normalized in 0..=1000 relative to screen width/height.
+    Click {
+        x: u32,
+        y: u32,
+        #[serde(default = "default_left_btn")]
+        button: String, // "left" | "right" | "middle"
+        #[serde(default)]
+        double: bool,
+    },
+    Move {
+        x: u32,
+        y: u32,
+    },
+    TypeText {
+        text: String,
+    },
+    KeyPress {
+        keys: Vec<String>,
+    },
+    Scroll {
+        #[serde(default)]
+        dx: i32,
+        #[serde(default)]
+        dy: i32,
+    },
+    Wait {
+        #[serde(default = "default_wait_ms")]
+        ms: u64,
+    },
+    Done {
+        #[serde(default)]
+        summary: String,
+    },
+}
+
+fn default_left_btn() -> String {
+    "left".to_string()
+}
+
+fn default_wait_ms() -> u64 {
+    500
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum WorkerFrame {
@@ -22,6 +77,12 @@ pub enum WorkerFrame {
         slots: u32,
         tags: Vec<String>,
         app_version: String,
+        #[serde(default)]
+        local_models: Vec<LocalModelEntry>,
+        #[serde(default)]
+        screen_enabled: bool,
+        #[serde(default)]
+        gui_control_enabled: bool,
     },
     Heartbeat {
         cpu_load_pct: f32,
@@ -32,6 +93,14 @@ pub enum WorkerFrame {
         app_version: String,
         #[serde(default)]
         active_tasks: u32,
+        #[serde(default)]
+        local_models: Vec<LocalModelEntry>,
+        #[serde(default)]
+        screen_enabled: bool,
+        #[serde(default)]
+        gui_control_enabled: bool,
+        #[serde(default)]
+        health_alerts: Vec<String>,
     },
     TaskAck {
         job_id: String,
@@ -49,6 +118,39 @@ pub enum WorkerFrame {
         ok: bool,
         output: String,
         duration_ms: u64,
+    },
+    LlmProxyResponse {
+        request_id: String,
+        ok: bool,
+        status: u16,
+        body: serde_json::Value,
+        #[serde(default)]
+        error: Option<String>,
+    },
+    ScreenCaptureResponse {
+        request_id: String,
+        ok: bool,
+        #[serde(default)]
+        mime: String,
+        #[serde(default)]
+        data_b64: String,
+        #[serde(default)]
+        width: u32,
+        #[serde(default)]
+        height: u32,
+        #[serde(default)]
+        error: Option<String>,
+    },
+    GuiActionResult {
+        request_id: String,
+        ok: bool,
+        message: String,
+        #[serde(default)]
+        after_screenshot_b64: Option<String>,
+        #[serde(default)]
+        width: u32,
+        #[serde(default)]
+        height: u32,
     },
     Pong {
         seq: u64,
@@ -79,6 +181,27 @@ pub enum MasterFrame {
         subtask_id: String,
         reason: String,
     },
+    LlmProxyRequest {
+        request_id: String,
+        model: String,
+        payload: serde_json::Value,
+    },
+    ScreenCaptureRequest {
+        request_id: String,
+        max_width: u32,
+        quality: u8,
+    },
+    GuiActionExecute {
+        request_id: String,
+        action: GuiAction,
+        #[serde(default)]
+        dry_run: bool,
+    },
+    /// Honored ONLY by the Host PC's embedded local worker when allow_master_policy_toggle == true.
+    UpdateLocalPolicy {
+        screen_enabled: bool,
+        gui_control_enabled: bool,
+    },
     Ping {
         seq: u64,
     },
@@ -106,32 +229,46 @@ mod tests {
             vram_gb: 24,
             slots: 4,
             tags: vec!["windows".to_string(), "gpu".to_string()],
-            app_version: "0.2.0".to_string(),
+            app_version: "0.2.1".to_string(),
+            local_models: vec![LocalModelEntry {
+                id: "qwen2.5:7b".to_string(),
+                provider: "ollama".to_string(),
+                size_mb: 4700,
+            }],
+            screen_enabled: false,
+            gui_control_enabled: false,
         };
         let json = serde_json::to_string(&hello).unwrap();
         assert!(json.contains("\"type\":\"hello\""));
         let decoded: WorkerFrame = serde_json::from_str(&json).unwrap();
         match decoded {
-            WorkerFrame::Hello { name, slots, .. } => {
+            WorkerFrame::Hello { name, local_models, .. } => {
                 assert_eq!(name, "Studio-PC");
-                assert_eq!(slots, 4);
+                assert_eq!(local_models.len(), 1);
+                assert_eq!(local_models[0].id, "qwen2.5:7b");
             }
             _ => panic!("wrong variant"),
         }
 
-        let dispatch = MasterFrame::TaskDispatch {
-            job_id: "job_1".to_string(),
-            subtask_id: "sub_1".to_string(),
-            slot_id: "slot_1".to_string(),
-            title: "Health".to_string(),
-            instruction: "Check CPU".to_string(),
-            action_type: ClusterActionType::SysHealth,
+        let gui = MasterFrame::GuiActionExecute {
+            request_id: "req_1".to_string(),
+            action: GuiAction::Click {
+                x: 500,
+                y: 250,
+                button: "left".to_string(),
+                double: false,
+            },
+            dry_run: true,
         };
-        let d_json = serde_json::to_string(&dispatch).unwrap();
-        assert!(d_json.contains("\"type\":\"task_dispatch\""));
-        let d_back: MasterFrame = serde_json::from_str(&d_json).unwrap();
-        match d_back {
-            MasterFrame::TaskDispatch { job_id, .. } => assert_eq!(job_id, "job_1"),
+        let g_json = serde_json::to_string(&gui).unwrap();
+        assert!(g_json.contains("\"type\":\"gui_action_execute\""));
+        assert!(g_json.contains("\"kind\":\"click\""));
+        let g_back: MasterFrame = serde_json::from_str(&g_json).unwrap();
+        match g_back {
+            MasterFrame::GuiActionExecute { dry_run, action, .. } => {
+                assert!(dry_run);
+                assert!(matches!(action, GuiAction::Click { x: 500, y: 250, .. }));
+            }
             _ => panic!("wrong variant"),
         }
     }

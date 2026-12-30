@@ -1189,4 +1189,117 @@ export async function revokePairedDevice(deviceId: string): Promise<{ ok: boolea
   return data;
 }
 
+// --- v0.2.1 LAN Local Token Pool & Opt-In Remote Screen / GUI Operator ---
+
+export interface RemotePolicyConfig {
+  lanTokenPoolOpen: boolean;
+  hostScreenEnabled: boolean;
+  hostGuiControlEnabled: boolean;
+  guiMode: 'observe' | 'step_approval' | 'auto_loop';
+  guiMaxSteps: number;
+}
+
+export interface LlmPoolModelItem {
+  id: string;
+  provider: string;
+  sizeMb: number;
+  machineId: string;
+  machineName: string;
+  gpuName: string;
+  cpuLoadPct: number;
+}
+
+export interface LlmPoolResponse {
+  broadcastActive: boolean;
+  lanOpen: boolean;
+  gatewayUrl: string;
+  openaiBaseUrl: string;
+  modelCount: number;
+  nodeCount: number;
+  models: LlmPoolModelItem[];
+  nodes: Array<{
+    machineId: string;
+    name: string;
+    gpuName: string;
+    cpuLoadPct: number;
+    ramLoadPct: number;
+    modelCount: number;
+  }>;
+}
+
+export type GuiActionPayload =
+  | { kind: 'click'; x: number; y: number; button?: 'left' | 'right' | 'middle'; double?: boolean }
+  | { kind: 'move'; x: number; y: number }
+  | { kind: 'type_text'; text: string }
+  | { kind: 'key_press'; keys: string[] }
+  | { kind: 'scroll'; dx?: number; dy?: number }
+  | { kind: 'wait'; ms?: number }
+  | { kind: 'done'; summary?: string };
+
+export async function fetchRemotePolicy(): Promise<RemotePolicyConfig> {
+  const res = await fetch('/api/v1/remote/policy');
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `Failed to load remote policy (HTTP ${res.status})`);
+  return data;
+}
+
+export async function saveRemotePolicy(patch: Partial<RemotePolicyConfig>): Promise<RemotePolicyConfig> {
+  return postJson('/api/v1/remote/policy', patch);
+}
+
+export async function fetchLlmPool(): Promise<LlmPoolResponse> {
+  const res = await fetch('/api/v1/llm/pool');
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `Failed to load LAN token pool (HTTP ${res.status})`);
+  return data;
+}
+
+export async function testLanLlmPool(model: string, prompt: string): Promise<string> {
+  const res = await fetch('/api/v1/llm/chat/completions', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model, messages: [{ role: 'user', content: prompt }] }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data?.error?.message || `Pool test failed (HTTP ${res.status})`);
+  return data?.choices?.[0]?.message?.content || JSON.stringify(data);
+}
+
+export async function captureRemoteScreenshot(
+  machineId: string,
+  maxWidth = 960,
+  quality = 68
+): Promise<{ ok: boolean; mime: string; dataB64: string; width: number; height: number }> {
+  return postJson(`/api/v1/remote/${encodeURIComponent(machineId)}/screenshot`, { maxWidth, quality });
+}
+
+export async function executeRemoteGuiAction(
+  machineId: string,
+  action: GuiActionPayload,
+  dryRun = false
+): Promise<{ ok: boolean; message: string; afterScreenshotB64?: string; width?: number; height?: number }> {
+  return postJson(`/api/v1/remote/${encodeURIComponent(machineId)}/gui-action`, { action, dryRun });
+}
+
+export async function planRemoteGuiStep(
+  machineId: string,
+  goal: string,
+  screenshotB64?: string,
+  history: string[] = []
+): Promise<{
+  observation: string;
+  thought: string;
+  riskLevel: 'safe' | 'caution';
+  action: GuiActionPayload;
+  screenshotB64: string;
+  provider: string;
+  model: string;
+}> {
+  return postJson(`/api/v1/remote/${encodeURIComponent(machineId)}/plan-step`, {
+    goal,
+    screenshotB64,
+    history,
+  });
+}
+
 

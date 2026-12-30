@@ -1,5 +1,8 @@
+pub mod local_llm;
+pub mod screen_gui;
+
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -8,12 +11,13 @@ use futures_util::{SinkExt, StreamExt};
 use lemon_protocol::identity::DeviceIdentity;
 use lemon_protocol::mdns::{parse_txt_peer, MDNS_SERVICE_TYPE};
 use lemon_protocol::pairing::{PairRequest, PairResponse};
+use lemon_protocol::security::validate_gui_action;
 use lemon_protocol::types::{ClusterActionType, MachineOs};
-use lemon_protocol::ws::{MasterFrame, WorkerFrame, PROTOCOL_VERSION};
+use lemon_protocol::ws::{LocalModelEntry, MasterFrame, WorkerFrame, PROTOCOL_VERSION};
 use mdns_sd::{ServiceDaemon, ServiceEvent};
 use serde::{Deserialize, Serialize};
 use sysinfo::System;
-use tokio::sync::watch;
+use tokio::sync::{watch, RwLock};
 use tokio_tungstenite::tungstenite::Message;
 use tracing::{info, warn};
 
@@ -29,6 +33,10 @@ pub struct WorkerConfig {
     pub tags: Vec<String>,
     pub identity_dir: PathBuf,
     pub app_version: String,
+    pub screen_enabled: bool,
+    pub gui_control_enabled: bool,
+    /// True ONLY for the Host PC's embedded worker so Master UI switches can toggle it live.
+    pub allow_master_policy_toggle: bool,
 }
 
 impl Default for WorkerConfig {
@@ -43,6 +51,9 @@ impl Default for WorkerConfig {
             tags: vec![MachineOs::current().as_str().into(), "lan".into()],
             identity_dir: default_identity_dir(),
             app_version: APP_VERSION.to_string(),
+            screen_enabled: false,
+            gui_control_enabled: false,
+            allow_master_policy_toggle: false,
         }
     }
 }
@@ -212,6 +223,9 @@ pub async fn run_worker(
     let cpu_cores = sys.cpus().len().max(1) as u32;
     let ram_gb = ((sys.total_memory() as f64) / 1024.0 / 1024.0 / 1024.0).round().max(1.0) as u32;
     let active_tasks = Arc::new(AtomicU32::new(0));
+    let screen_enabled = Arc::new(AtomicBool::new(cfg.screen_enabled));
+    let gui_enabled = Arc::new(AtomicBool::new(cfg.gui_control_enabled));
+    let local_models = Arc::new(RwLock::new(Vec::<LocalModelEntry>::new()));
 
     let mut pending_pin = cfg.pin.clone();
     let mut backoff_secs = 1u64;
@@ -246,7 +260,6 @@ pub async fn run_worker(
             }
         };
 
-        // If a PIN was provided and we don't have a session token yet (or re-pairing), execute Ed25519 handshake
         if let Some(pin) = pending_pin.take() {
             match pair_with_master(&mut identity, &master_url, &pin, &cfg.name, &gpu_name, &id_path).await {
                 Ok(_) => {}
@@ -306,7 +319,16 @@ pub async fn run_worker(
         };
 
         backoff_secs = 1;
-        info!("Connected over WebSocket to {master_url} (device {})", identity.device_id);
+        let discovered = local_llm::discover_local_models().await;
+        *local_models.write().await = discovered.clone();
+
+        info!(
+            "Connected over WebSocket to {master_url} (device {}, {} local models, screen={}, gui={})",
+            identity.device_id,
+            discovered.len(),
+            screen_enabled.load(Ordering::Relaxed),
+            gui_enabled.load(Ordering::Relaxed)
+        );
         on_status(WorkerStatusSnapshot {
             connected: true,
             gpu_name: gpu_name.clone(),
@@ -341,10 +363,16 @@ pub async fn run_worker(
             slots: cfg.slots,
             tags: cfg.tags.clone(),
             app_version: cfg.app_version.clone(),
+            local_models: discovered,
+            screen_enabled: screen_enabled.load(Ordering::Relaxed),
+            gui_control_enabled: gui_enabled.load(Ordering::Relaxed),
         });
 
         let mut hb = tokio::time::interval(Duration::from_secs(10));
         hb.tick().await;
+        let mut hb_count: u64 = 0;
+        let mut high_cpu_streak: u32 = 0;
+        let mut high_ram_streak: u32 = 0;
         let mut revoked = false;
 
         loop {
@@ -353,17 +381,39 @@ pub async fn run_worker(
                     break;
                 }
                 _ = hb.tick() => {
+                    hb_count += 1;
+                    if hb_count % 3 == 0 {
+                        let refreshed = local_llm::discover_local_models().await;
+                        *local_models.write().await = refreshed;
+                    }
                     sys.refresh_cpu_usage();
                     sys.refresh_memory();
                     let cpu_load = sys.global_cpu_usage();
                     let total_mem = sys.total_memory().max(1) as f32;
                     let used_mem = sys.used_memory() as f32;
+                    let ram_load = (used_mem / total_mem) * 100.0;
+
+                    if cpu_load >= 95.0 { high_cpu_streak += 1; } else { high_cpu_streak = 0; }
+                    if ram_load >= 92.0 { high_ram_streak += 1; } else { high_ram_streak = 0; }
+                    let mut alerts = Vec::new();
+                    if high_cpu_streak >= 3 {
+                        alerts.push(format!("CPU 持续高负载 ({cpu_load:.0}%)"));
+                    }
+                    if high_ram_streak >= 2 {
+                        alerts.push(format!("内存接近耗尽 ({ram_load:.0}%)"));
+                    }
+
+                    let models_snap = local_models.read().await.clone();
                     let _ = out_tx.send(WorkerFrame::Heartbeat {
                         cpu_load_pct: (cpu_load * 10.0).round() / 10.0,
-                        ram_load_pct: ((used_mem / total_mem) * 1000.0).round() / 10.0,
+                        ram_load_pct: (ram_load * 10.0).round() / 10.0,
                         gpu_load_pct: None,
                         app_version: cfg.app_version.clone(),
                         active_tasks: active_tasks.load(Ordering::Relaxed),
+                        local_models: models_snap,
+                        screen_enabled: screen_enabled.load(Ordering::Relaxed),
+                        gui_control_enabled: gui_enabled.load(Ordering::Relaxed),
+                        health_alerts: alerts,
                     });
                 }
                 incoming = ws_read.next() => {
@@ -386,6 +436,130 @@ pub async fn run_worker(
                             let _ = identity.save(&id_path);
                             revoked = true;
                             break;
+                        }
+                        MasterFrame::UpdateLocalPolicy { screen_enabled: se, gui_control_enabled: ge } => {
+                            if cfg.allow_master_policy_toggle {
+                                screen_enabled.store(se, Ordering::Relaxed);
+                                gui_enabled.store(ge, Ordering::Relaxed);
+                                info!("Updated local host policy: screen={se}, gui={ge}");
+                                let models_snap = local_models.read().await.clone();
+                                let _ = out_tx.send(WorkerFrame::Heartbeat {
+                                    cpu_load_pct: (sys.global_cpu_usage() * 10.0).round() / 10.0,
+                                    ram_load_pct: (((sys.used_memory() as f32) / (sys.total_memory().max(1) as f32)) * 1000.0).round() / 10.0,
+                                    gpu_load_pct: None,
+                                    app_version: cfg.app_version.clone(),
+                                    active_tasks: active_tasks.load(Ordering::Relaxed),
+                                    local_models: models_snap,
+                                    screen_enabled: se,
+                                    gui_control_enabled: ge,
+                                    health_alerts: Vec::new(),
+                                });
+                            }
+                        }
+                        MasterFrame::LlmProxyRequest { request_id, model, payload } => {
+                            let tx = out_tx.clone();
+                            let models_ref = local_models.clone();
+                            tokio::spawn(async move {
+                                let known = models_ref.read().await.clone();
+                                let (ok, status, body, error) = local_llm::proxy_chat_completion(&known, &model, payload).await;
+                                let _ = tx.send(WorkerFrame::LlmProxyResponse {
+                                    request_id, ok, status, body, error,
+                                });
+                            });
+                        }
+                        MasterFrame::ScreenCaptureRequest { request_id, max_width, quality } => {
+                            let tx = out_tx.clone();
+                            let allowed = screen_enabled.load(Ordering::Relaxed);
+                            if !allowed {
+                                let _ = tx.send(WorkerFrame::ScreenCaptureResponse {
+                                    request_id,
+                                    ok: false,
+                                    mime: String::new(),
+                                    data_b64: String::new(),
+                                    width: 0,
+                                    height: 0,
+                                    error: Some("Screen capture disabled on this worker (opt-in required)".into()),
+                                });
+                                continue;
+                            }
+                            tokio::task::spawn_blocking(move || {
+                                match screen_gui::capture_screen_jpeg(max_width, quality) {
+                                    Ok((b64, w, h)) => {
+                                        let _ = tx.send(WorkerFrame::ScreenCaptureResponse {
+                                            request_id,
+                                            ok: true,
+                                            mime: "image/jpeg".into(),
+                                            data_b64: b64,
+                                            width: w,
+                                            height: h,
+                                            error: None,
+                                        });
+                                    }
+                                    Err(e) => {
+                                        let _ = tx.send(WorkerFrame::ScreenCaptureResponse {
+                                            request_id,
+                                            ok: false,
+                                            mime: String::new(),
+                                            data_b64: String::new(),
+                                            width: 0,
+                                            height: 0,
+                                            error: Some(e),
+                                        });
+                                    }
+                                }
+                            });
+                        }
+                        MasterFrame::GuiActionExecute { request_id, action, dry_run } => {
+                            let tx = out_tx.clone();
+                            let gui_ok = gui_enabled.load(Ordering::Relaxed);
+                            let scr_ok = screen_enabled.load(Ordering::Relaxed);
+                            if let Err(e) = validate_gui_action(&action) {
+                                let _ = tx.send(WorkerFrame::GuiActionResult {
+                                    request_id, ok: false, message: e,
+                                    after_screenshot_b64: None, width: 0, height: 0,
+                                });
+                                continue;
+                            }
+                            if !dry_run && !gui_ok {
+                                let _ = tx.send(WorkerFrame::GuiActionResult {
+                                    request_id,
+                                    ok: false,
+                                    message: "GUI control disabled on this worker (opt-in required)".into(),
+                                    after_screenshot_b64: None,
+                                    width: 0,
+                                    height: 0,
+                                });
+                                continue;
+                            }
+                            tokio::task::spawn_blocking(move || {
+                                let (ok, message) = if dry_run {
+                                    (true, format!("[DRY-RUN] Validated action: {action:?}"))
+                                } else {
+                                    match screen_gui::execute_gui_action(&action) {
+                                        Ok(m) => {
+                                            std::thread::sleep(Duration::from_millis(350));
+                                            (true, m)
+                                        }
+                                        Err(e) => (false, e),
+                                    }
+                                };
+                                let (after_b64, w, h) = if scr_ok {
+                                    match screen_gui::capture_screen_jpeg(960, 70) {
+                                        Ok((b, w, h)) => (Some(b), w, h),
+                                        Err(_) => (None, 0, 0),
+                                    }
+                                } else {
+                                    (None, 0, 0)
+                                };
+                                let _ = tx.send(WorkerFrame::GuiActionResult {
+                                    request_id,
+                                    ok,
+                                    message,
+                                    after_screenshot_b64: after_b64,
+                                    width: w,
+                                    height: h,
+                                });
+                            });
                         }
                         MasterFrame::TaskCancel { job_id, subtask_id, reason } => {
                             let _ = out_tx.send(WorkerFrame::TaskResult {

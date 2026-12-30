@@ -218,7 +218,10 @@ async fn pairing_pin_ed25519_ws_dispatch_and_revoke() {
         vram_gb: 24,
         slots: 2,
         tags: vec!["gpu".into()],
-        app_version: "0.2.0".into(),
+        app_version: "0.2.1".into(),
+        local_models: vec![],
+        screen_enabled: false,
+        gui_control_enabled: false,
     };
     ws.send(Message::Text(serde_json::to_string(&hello).unwrap().into())).await.unwrap();
 
@@ -313,6 +316,10 @@ async fn multi_subtask_dispatch_and_stale_real_sweep() {
         app_version: Some("1.5.1".into()),
         transport: None,
         device_id: None,
+        local_models: vec![],
+        screen_enabled: false,
+        gui_control_enabled: false,
+        health_alerts: vec![],
     });
     srv.state.save_cluster_state(&cs).unwrap();
 
@@ -348,8 +355,112 @@ async fn multi_subtask_dispatch_and_stale_real_sweep() {
 
     // Release baseline aligns to APP_VERSION when history is empty
     let rel: Value = client.get(format!("{base}/api/cluster/releases")).send().await.unwrap().json().await.unwrap();
-    assert_eq!(rel["masterVersion"], "0.2.0");
-    assert_eq!(rel["desiredVersion"], "0.2.0");
+    assert_eq!(rel["masterVersion"], "0.2.1");
+    assert_eq!(rel["desiredVersion"], "0.2.1");
+
+    srv.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn lan_token_pool_and_opt_in_screen_gui_roundtrip() {
+    let dir = temp_data_dir("remote_v021");
+    let mut srv = start_server(ServerConfig {
+        host: "127.0.0.1".into(),
+        port: 0,
+        data_dir: dir.clone(),
+        dist_dir: None,
+        enable_mdns: false,
+        desktop_bridge_secret: "secret".into(),
+    })
+    .await
+    .unwrap();
+    let base = format!("http://127.0.0.1:{}", srv.port);
+    let client = reqwest::Client::new();
+
+    // Default policy must be opt-in OFF
+    let pol: Value = client.get(format!("{base}/api/v1/remote/policy")).send().await.unwrap().json().await.unwrap();
+    assert_eq!(pol["hostScreenEnabled"], false);
+    assert_eq!(pol["hostGuiControlEnabled"], false);
+    assert_eq!(pol["lanTokenPoolOpen"], false);
+
+    // Connect a mock WS worker advertising a local model and screen_enabled=false
+    let tok = srv.state.effective_cluster_token();
+    let ws_url = format!("ws://127.0.0.1:{}/api/v1/cluster/ws?token={tok}", srv.port);
+    let (mut ws, _) = tokio_tungstenite::connect_async(&ws_url).await.unwrap();
+    let hello = WorkerFrame::Hello {
+        protocol_version: PROTOCOL_VERSION,
+        device_id: "LMN-AAAA-BBBB-CCCC-DDDD".into(),
+        name: "GPU-Rig".into(),
+        hostname: "GPU-RIG".into(),
+        lan_ip: "127.0.0.1".into(),
+        os: MachineOs::Windows,
+        cpu_cores: 16,
+        ram_gb: 64,
+        gpu_name: "RTX 3090".into(),
+        vram_gb: 24,
+        slots: 4,
+        tags: vec!["gpu".into()],
+        app_version: "0.2.1".into(),
+        local_models: vec![lemon_protocol::ws::LocalModelEntry {
+            id: "qwen2.5:7b".into(),
+            provider: "ollama".into(),
+            size_mb: 4700,
+        }],
+        screen_enabled: false,
+        gui_control_enabled: false,
+    };
+    ws.send(Message::Text(serde_json::to_string(&hello).unwrap().into())).await.unwrap();
+    let _welcome = ws.next().await.unwrap().unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+
+    // 1. Token pool exposes qwen2.5:7b over OpenAI-compatible /v1/models
+    let models: Value = client.get(format!("{base}/v1/models")).send().await.unwrap().json().await.unwrap();
+    assert_eq!(models["data"][0]["id"], "qwen2.5:7b");
+
+    // 2. Screenshot blocked by default (403) when screen_enabled=false
+    let mid = "ws_lmn_aaaa_bbbb_cccc_dddd";
+    let blocked_scr = client.post(format!("{base}/api/v1/remote/{mid}/screenshot")).send().await.unwrap();
+    assert_eq!(blocked_scr.status().as_u16(), 403);
+
+    // 3. GUI action blocked (403) when gui_control_enabled=false and not dryRun
+    let blocked_gui = client
+        .post(format!("{base}/api/v1/remote/{mid}/gui-action"))
+        .json(&json!({ "action": { "kind": "click", "x": 500, "y": 500 }, "dryRun": false }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(blocked_gui.status().as_u16(), 403);
+
+    // 4. OpenAI chat completion proxies over WS cleanly
+    let llm_task = tokio::spawn({
+        let client = client.clone();
+        let url = format!("{base}/v1/chat/completions");
+        async move {
+            client.post(url).json(&json!({
+                "model": "qwen2.5:7b",
+                "messages": [{ "role": "user", "content": "ping" }]
+            })).send().await.unwrap().json::<Value>().await.unwrap()
+        }
+    });
+    let req_msg = ws.next().await.unwrap().unwrap();
+    let req_id = match serde_json::from_str::<MasterFrame>(req_msg.to_text().unwrap()).unwrap() {
+        MasterFrame::LlmProxyRequest { request_id, model, .. } => {
+            assert_eq!(model, "qwen2.5:7b");
+            request_id
+        }
+        other => panic!("expected LlmProxyRequest, got {other:?}"),
+    };
+    let reply = WorkerFrame::LlmProxyResponse {
+        request_id: req_id,
+        ok: true,
+        status: 200,
+        body: json!({ "choices": [{ "message": { "role": "assistant", "content": "pong-from-lan" } }] }),
+        error: None,
+    };
+    ws.send(Message::Text(serde_json::to_string(&reply).unwrap().into())).await.unwrap();
+    let llm_out = llm_task.await.unwrap();
+    assert_eq!(llm_out["choices"][0]["message"]["content"], "pong-from-lan");
 
     srv.shutdown();
     let _ = std::fs::remove_dir_all(&dir);

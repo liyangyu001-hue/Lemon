@@ -724,9 +724,99 @@ pub fn trim_context_for_query(
     (chosen, saved_pct)
 }
 
+/// Validates normalized GUI operator actions and blocks dangerous OS key combinations.
+pub fn validate_gui_action(action: &crate::ws::GuiAction) -> Result<(), String> {
+    use crate::ws::GuiAction;
+    match action {
+        GuiAction::Click { x, y, button, .. } => {
+            if *x > 1000 || *y > 1000 {
+                return Err("Coordinates must be normalized within 0..=1000".into());
+            }
+            if !matches!(button.as_str(), "left" | "right" | "middle") {
+                return Err(format!("Unsupported mouse button: {button}"));
+            }
+            Ok(())
+        }
+        GuiAction::Move { x, y } => {
+            if *x > 1000 || *y > 1000 {
+                return Err("Coordinates must be normalized within 0..=1000".into());
+            }
+            Ok(())
+        }
+        GuiAction::TypeText { text } => {
+            if text.is_empty() || text.chars().count() > 1000 {
+                return Err("Text length must be between 1 and 1000 characters".into());
+            }
+            Ok(())
+        }
+        GuiAction::KeyPress { keys } => {
+            if keys.is_empty() || keys.len() > 4 {
+                return Err("Key combo must contain 1 to 4 keys".into());
+            }
+            let lower: Vec<String> = keys.iter().map(|k| k.trim().to_ascii_lowercase()).collect();
+            let has = |name: &str| lower.iter().any(|k| k == name);
+            if has("ctrl") && has("alt") && (has("del") || has("delete")) {
+                return Err("Blocked dangerous OS combo: ctrl+alt+del".into());
+            }
+            if (has("win") || has("meta") || has("super")) && (has("l") || has("r")) {
+                return Err("Blocked OS lock/run shortcut (win+l / win+r)".into());
+            }
+            for k in &lower {
+                let valid_char = k.len() == 1 && k.bytes().all(|b| b.is_ascii_alphanumeric());
+                let valid_named = matches!(
+                    k.as_str(),
+                    "ctrl" | "control" | "alt" | "shift" | "win" | "meta" | "super"
+                        | "enter" | "return" | "tab" | "esc" | "escape" | "backspace"
+                        | "del" | "delete" | "space" | "up" | "down" | "left" | "right"
+                        | "home" | "end" | "pageup" | "pagedown"
+                        | "f1" | "f2" | "f3" | "f4" | "f5" | "f6" | "f7" | "f8"
+                        | "f9" | "f10" | "f11" | "f12"
+                );
+                if !valid_char && !valid_named {
+                    return Err(format!("Unsupported key name: {k}"));
+                }
+            }
+            Ok(())
+        }
+        GuiAction::Scroll { dx, dy } => {
+            if dx.abs() > 20 || dy.abs() > 20 {
+                return Err("Scroll delta must be within -20..=20 notches".into());
+            }
+            Ok(())
+        }
+        GuiAction::Wait { ms } => {
+            if *ms > 10_000 {
+                return Err("Wait duration cannot exceed 10000ms".into());
+            }
+            Ok(())
+        }
+        GuiAction::Done { .. } => Ok(()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gui_action_validation_guards() {
+        use crate::ws::GuiAction;
+        assert!(validate_gui_action(&GuiAction::Click {
+            x: 500, y: 500, button: "left".into(), double: false
+        }).is_ok());
+        assert!(validate_gui_action(&GuiAction::Click {
+            x: 1001, y: 0, button: "left".into(), double: false
+        }).is_err());
+        assert!(validate_gui_action(&GuiAction::KeyPress {
+            keys: vec!["ctrl".into(), "alt".into(), "delete".into()]
+        }).is_err());
+        assert!(validate_gui_action(&GuiAction::KeyPress {
+            keys: vec!["win".into(), "l".into()]
+        }).is_err());
+        assert!(validate_gui_action(&GuiAction::KeyPress {
+            keys: vec!["ctrl".into(), "s".into()]
+        }).is_ok());
+    }
 
     #[test]
     fn ssrf_guard_blocks_private_and_loopback() {

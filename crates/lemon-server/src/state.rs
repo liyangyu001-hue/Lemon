@@ -6,10 +6,10 @@ use std::time::Instant;
 
 use lemon_protocol::identity::DeviceIdentity;
 use lemon_protocol::mdns::DiscoveredPeer;
-use lemon_protocol::types::{ClusterNetworkInfo, ClusterStateDisk, RuntimeSettings};
-use lemon_protocol::ws::MasterFrame;
+use lemon_protocol::types::{ClusterNetworkInfo, ClusterStateDisk, RemotePolicyConfig, RuntimeSettings};
+use lemon_protocol::ws::{MasterFrame, WorkerFrame};
 use serde::{Deserialize, Serialize};
-use tokio::sync::{mpsc, RwLock};
+use tokio::sync::{mpsc, oneshot, RwLock};
 
 use crate::db::Database;
 
@@ -48,7 +48,10 @@ pub struct AppState {
     pub started_at: Instant,
     pub cluster_lock: RwLock<()>,
     pub legacy_token_env: Option<String>,
-    pub pending_http_tasks: RwLock<HashMap<String, Vec<lemon_protocol::ws::MasterFrame>>>,
+    pub pending_http_tasks: RwLock<HashMap<String, Vec<MasterFrame>>>,
+    pub pending_llm_calls: RwLock<HashMap<String, oneshot::Sender<WorkerFrame>>>,
+    pub pending_screen_calls: RwLock<HashMap<String, oneshot::Sender<WorkerFrame>>>,
+    pub pending_gui_calls: RwLock<HashMap<String, oneshot::Sender<WorkerFrame>>>,
 }
 
 impl AppState {
@@ -62,7 +65,7 @@ impl AppState {
     ) -> Self {
         let http_client = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(90))
-            .user_agent("Lemon-Studio/0.2.0")
+            .user_agent("Lemon-Studio/0.2.1")
             .build()
             .unwrap_or_default();
         let legacy_token_env = std::env::var("LEMON_CLUSTER_TOKEN")
@@ -86,11 +89,22 @@ impl AppState {
             cluster_lock: RwLock::new(()),
             legacy_token_env,
             pending_http_tasks: RwLock::new(HashMap::new()),
+            pending_llm_calls: RwLock::new(HashMap::new()),
+            pending_screen_calls: RwLock::new(HashMap::new()),
+            pending_gui_calls: RwLock::new(HashMap::new()),
         }
     }
 
     pub fn load_settings(&self) -> RuntimeSettings {
         self.db.kv_get::<RuntimeSettings>("settings").unwrap_or_default()
+    }
+
+    pub fn load_remote_policy(&self) -> RemotePolicyConfig {
+        self.db.kv_get::<RemotePolicyConfig>("remote_policy").unwrap_or_default()
+    }
+
+    pub fn save_remote_policy(&self, policy: &RemotePolicyConfig) -> Result<(), String> {
+        self.db.kv_set("remote_policy", policy)
     }
 
     pub fn pick_setting(&self, getter: impl Fn(&RuntimeSettings) -> &str, env_key: &str, default_val: &str) -> String {
@@ -113,7 +127,6 @@ impl AppState {
         if !tok.is_empty() {
             tok
         } else {
-            // Stable fallback token persisted in SQLite if user never set one
             if let Some(generated) = self.db.kv_get::<String>("generated_cluster_token") {
                 return generated;
             }

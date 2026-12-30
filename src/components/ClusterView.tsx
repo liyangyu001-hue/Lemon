@@ -76,6 +76,7 @@ import {
 import { AgentAvatar } from './AgentAvatar';
 import { LanPairingCard } from './LanPairingCard';
 import { MarkdownView } from './MarkdownView';
+import { RemoteControlPanel } from './RemoteControlPanel';
 
 interface ClusterViewProps {
   agents: AgentConfig[];
@@ -116,7 +117,7 @@ export function ClusterView({ agents, onSaveAsNote }: ClusterViewProps) {
     typeof window !== 'undefined' &&
     window.location.hostname !== '127.0.0.1' &&
     window.location.hostname !== 'localhost';
-  const [subTab, setSubTab] = useState<'command' | 'autopilot' | 'nodes' | 'dispatch' | 'daemon'>('command');
+  const [subTab, setSubTab] = useState<'command' | 'autopilot' | 'nodes' | 'dispatch' | 'daemon' | 'remote'>('command');
   const [machines, setMachines] = useState<LanMachine[]>([]);
   const [jobs, setJobs] = useState<ClusterJob[]>([]);
   const [autopilotRules, setAutopilotRules] = useState<AutopilotRule[]>([]);
@@ -811,6 +812,16 @@ export function ClusterView({ agents, onSaveAsNote }: ClusterViewProps) {
             >
               <Terminal className="w-3.5 h-3.5 shrink-0" />
               <span>{t('cluster.tabs.daemon')}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSubTab('remote')}
+              className={`inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                subTab === 'remote' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Eye className="w-3.5 h-3.5 shrink-0" />
+              <span>{t('cluster.tabs.remote')}</span>
             </button>
           </div>
         </div>
@@ -2397,6 +2408,8 @@ export function ClusterView({ agents, onSaveAsNote }: ClusterViewProps) {
 
           {/* TAB 3: REAL LAN DAEMON SCRIPT GENERATOR (GO & NODE.JS) */}
           {/* TAB 3: DAEMON SCRIPT */}
+          {subTab === 'remote' && <RemoteControlPanel machines={machines} />}
+
           {subTab === 'daemon' && (
             <section className="space-y-4">
               <LanPairingCard />

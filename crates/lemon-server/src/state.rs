@@ -62,7 +62,7 @@ impl AppState {
     ) -> Self {
         let http_client = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(90))
-            .user_agent("Lemon-Studio/2.0.0")
+            .user_agent("Lemon-Studio/0.2.0")
             .build()
             .unwrap_or_default();
         let legacy_token_env = std::env::var("LEMON_CLUSTER_TOKEN")

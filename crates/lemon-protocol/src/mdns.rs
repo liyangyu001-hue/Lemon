@@ -56,7 +56,7 @@ pub fn parse_txt_peer(
     let app_version = props
         .get("app")
         .cloned()
-        .unwrap_or_else(|| "2.0.0".to_string());
+        .unwrap_or_else(|| "0.2.0".to_string());
     let protocol_version = props
         .get("v")
         .and_then(|v| v.parse::<u32>().ok())

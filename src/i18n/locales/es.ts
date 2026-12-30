@@ -311,8 +311,8 @@ export const es: LocaleDictionary = {
   'battleReport.participants': 'Participantes',
   'battleReport.generatedAt': 'Creado: {date}',
 
-  // v2.0 Zero-Trust LAN Pairing & mDNS
-  'cluster.pairTitle': 'Emparejamiento LAN Zero-Trust y mDNS (v2.0)',
+  // v0.2 Zero-Trust LAN Pairing & mDNS
+  'cluster.pairTitle': 'Emparejamiento LAN Zero-Trust y mDNS (v0.2)',
   'cluster.pairGeneratePin': 'Generar PIN de 6 dígitos',
   'cluster.pairMasterId': 'ID del dispositivo maestro',
   'cluster.pairPinHint': 'Válido 5 min, un solo uso, firmado con Ed25519',

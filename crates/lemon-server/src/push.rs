@@ -101,7 +101,7 @@ async fn send_push_inner(state: &AppState, body: &Value, default_title: &str, de
 }
 
 pub async fn push_test(State(state): State<Arc<AppState>>, Json(body): Json<Value>) -> Response {
-    send_push_inner(&state, &body, "Lemon v2.0 推送连通测试", "Rust + Tauri v2 控制面在线，Webhook 通道已就绪。").await
+    send_push_inner(&state, &body, "Lemon v0.2 推送连通测试", "Rust + Tauri v2 控制面在线，Webhook 通道已就绪。").await
 }
 
 pub async fn push_daily_brief(State(state): State<Arc<AppState>>, Json(body): Json<Value>) -> Response {

@@ -309,8 +309,8 @@ export const zhCN = {
   'battleReport.participants': '参与成员',
   'battleReport.generatedAt': '生成于 {date}',
 
-  // v2.0 Zero-Trust LAN Pairing & mDNS
-  'cluster.pairTitle': '零信任局域网配对与 mDNS 发现 (v2.0)',
+  // v0.2 Zero-Trust LAN Pairing & mDNS
+  'cluster.pairTitle': '零信任局域网配对与 mDNS 发现 (v0.2)',
   'cluster.pairGeneratePin': '生成 6 位配对码',
   'cluster.pairMasterId': '主控设备 ID',
   'cluster.pairPinHint': '5 分钟内有效，一次性使用，Ed25519 签名验证',

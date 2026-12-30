@@ -493,7 +493,7 @@ pub async fn get_cluster_state(State(state): State<Arc<AppState>>) -> Json<Value
 pub async fn get_worker_script(State(state): State<Arc<AppState>>) -> Response {
     let primary = state.network_info().primary_url;
     let script = format!(
-        "# Lemon v2.0.0 Rust Worker Quick Join\n# Download lemon-worker.exe (~5 MB) and run:\nlemon-worker.exe --master {primary} --pin <6_DIGIT_PIN>\n"
+        "# Lemon v0.2.0 Rust Worker Quick Join\n# Download lemon-worker.exe (~3 MB) and run:\nlemon-worker.exe --master {primary} --pin <6_DIGIT_PIN>\n"
     );
     (StatusCode::OK, [("content-type", "text/plain; charset=utf-8")], script).into_response()
 }

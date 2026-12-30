@@ -106,7 +106,7 @@ mod tests {
             vram_gb: 24,
             slots: 4,
             tags: vec!["windows".to_string(), "gpu".to_string()],
-            app_version: "2.0.0".to_string(),
+            app_version: "0.2.0".to_string(),
         };
         let json = serde_json::to_string(&hello).unwrap();
         assert!(json.contains("\"type\":\"hello\""));

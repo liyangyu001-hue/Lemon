@@ -311,8 +311,8 @@ export const zhTW: LocaleDictionary = {
   'battleReport.participants': '參與成員',
   'battleReport.generatedAt': '生成於 {date}',
 
-  // v2.0 Zero-Trust LAN Pairing & mDNS
-  'cluster.pairTitle': '零信任區網配對與 mDNS 探索 (v2.0)',
+  // v0.2 Zero-Trust LAN Pairing & mDNS
+  'cluster.pairTitle': '零信任區網配對與 mDNS 探索 (v0.2)',
   'cluster.pairGeneratePin': '產生 6 位配對碼',
   'cluster.pairMasterId': '主控裝置 ID',
   'cluster.pairPinHint': '5 分鐘內有效，一次性使用，Ed25519 簽章驗證',

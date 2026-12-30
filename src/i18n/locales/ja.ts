@@ -311,8 +311,8 @@ export const ja: LocaleDictionary = {
   'battleReport.participants': '参加メンバー',
   'battleReport.generatedAt': '作成: {date}',
 
-  // v2.0 Zero-Trust LAN Pairing & mDNS
-  'cluster.pairTitle': 'ゼロトラスト LAN ペアリング & mDNS (v2.0)',
+  // v0.2 Zero-Trust LAN Pairing & mDNS
+  'cluster.pairTitle': 'ゼロトラスト LAN ペアリング & mDNS (v0.2)',
   'cluster.pairGeneratePin': '6桁 PIN を生成',
   'cluster.pairMasterId': 'マスターデバイス ID',
   'cluster.pairPinHint': '5分間有効・1回限り・Ed25519 署名検証',

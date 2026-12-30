@@ -218,7 +218,7 @@ async fn pairing_pin_ed25519_ws_dispatch_and_revoke() {
         vram_gb: 24,
         slots: 2,
         tags: vec!["gpu".into()],
-        app_version: "2.0.0".into(),
+        app_version: "0.2.0".into(),
     };
     ws.send(Message::Text(serde_json::to_string(&hello).unwrap().into())).await.unwrap();
 
@@ -348,8 +348,8 @@ async fn multi_subtask_dispatch_and_stale_real_sweep() {
 
     // Release baseline aligns to APP_VERSION when history is empty
     let rel: Value = client.get(format!("{base}/api/cluster/releases")).send().await.unwrap().json().await.unwrap();
-    assert_eq!(rel["masterVersion"], "2.0.0");
-    assert_eq!(rel["desiredVersion"], "2.0.0");
+    assert_eq!(rel["masterVersion"], "0.2.0");
+    assert_eq!(rel["desiredVersion"], "0.2.0");
 
     srv.shutdown();
     let _ = std::fs::remove_dir_all(&dir);

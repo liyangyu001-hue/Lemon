@@ -308,6 +308,15 @@ export const zhCN = {
   'battleReport.nextSteps': '下一步行动',
   'battleReport.participants': '参与成员',
   'battleReport.generatedAt': '生成于 {date}',
+
+  // v2.0 Zero-Trust LAN Pairing & mDNS
+  'cluster.pairTitle': '零信任局域网配对与 mDNS 发现 (v2.0)',
+  'cluster.pairGeneratePin': '生成 6 位配对码',
+  'cluster.pairMasterId': '主控设备 ID',
+  'cluster.pairPinHint': '5 分钟内有效，一次性使用，Ed25519 签名验证',
+  'cluster.pairDevicesTitle': '已配对受信任设备',
+  'cluster.pairRevoke': '吊销',
+  'cluster.pairDiscoveredTitle': '局域网 mDNS 发现节点',
 } as const;
 
 export type TranslationKey = keyof typeof zhCN;

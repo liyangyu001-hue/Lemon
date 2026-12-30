@@ -310,4 +310,13 @@ export const es: LocaleDictionary = {
   'battleReport.nextSteps': 'Próximos pasos',
   'battleReport.participants': 'Participantes',
   'battleReport.generatedAt': 'Creado: {date}',
+
+  // v2.0 Zero-Trust LAN Pairing & mDNS
+  'cluster.pairTitle': 'Emparejamiento LAN Zero-Trust y mDNS (v2.0)',
+  'cluster.pairGeneratePin': 'Generar PIN de 6 dígitos',
+  'cluster.pairMasterId': 'ID del dispositivo maestro',
+  'cluster.pairPinHint': 'Válido 5 min, un solo uso, firmado con Ed25519',
+  'cluster.pairDevicesTitle': 'Dispositivos de confianza',
+  'cluster.pairRevoke': 'Revocar',
+  'cluster.pairDiscoveredTitle': 'Pares LAN descubiertos (mDNS)',
 };

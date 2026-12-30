@@ -1,4 +1,4 @@
-name: Desktop Release
+name: Desktop Release (Rust + Tauri v2)
 
 on:
   push:
@@ -10,11 +10,21 @@ permissions:
   contents: write
 
 jobs:
-  build-desktop:
+  build-release:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
+        include:
+          - os: windows-latest
+            worker_bin: target/release/lemon-worker.exe
+            desktop_bin: target/release/Lemon.exe
+            worker_asset: Lemon-Worker-win-x64.exe
+            desktop_asset: Lemon-win-x64.exe
+          - os: macos-latest
+            worker_bin: target/release/lemon-worker
+            desktop_bin: target/release/Lemon
+            worker_asset: Lemon-Worker-macos
+            desktop_asset: Lemon-macos
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout
@@ -25,21 +35,26 @@ jobs:
         with:
           node-version: 24
 
-      - name: Install dependencies
-        run: npm install --no-audit --no-fund
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
 
-      - name: Build desktop artifacts
+      - name: Install frontend dependencies & build dist/
         run: |
-          npm run build:electron
-          npx electron-builder --publish never
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          npm install --no-audit --no-fund
+          npm run build
+
+      - name: Build lean release binaries (worker + Tauri desktop)
+        run: cargo build --release -p lemon-worker -p lemon-desktop
+
+      - name: Stage release assets
+        shell: bash
+        run: |
+          mkdir -p dist-release
+          cp "${{ matrix.desktop_bin }}" "dist-release/${{ matrix.desktop_asset }}"
+          cp "${{ matrix.worker_bin }}" "dist-release/${{ matrix.worker_asset }}"
 
       - name: Upload release artifacts
         uses: softprops/action-gh-release@v2
         if: startsWith(github.ref, 'refs/tags/')
         with:
-          files: |
-            release/*.exe
-            release/*.dmg
-            release/*.blockmap
+          files: dist-release/*

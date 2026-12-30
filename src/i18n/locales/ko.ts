@@ -310,4 +310,13 @@ export const ko: LocaleDictionary = {
   'battleReport.nextSteps': '다음 단계',
   'battleReport.participants': '참여자',
   'battleReport.generatedAt': '생성: {date}',
+
+  // v2.0 Zero-Trust LAN Pairing & mDNS
+  'cluster.pairTitle': '제로 트러스트 LAN 페어링 및 mDNS (v2.0)',
+  'cluster.pairGeneratePin': '6자리 PIN 생성',
+  'cluster.pairMasterId': '마스터 기기 ID',
+  'cluster.pairPinHint': '5분 유효, 1회용, Ed25519 서명 검증',
+  'cluster.pairDevicesTitle': '페어링된 신뢰 기기',
+  'cluster.pairRevoke': '해지',
+  'cluster.pairDiscoveredTitle': 'mDNS 검색된 LAN 피어',
 };

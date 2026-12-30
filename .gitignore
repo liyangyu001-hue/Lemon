@@ -22,3 +22,10 @@ data/settings.json
 .playwright-cli/
 *.pem
 *.key
+target/
+src-tauri/target/
+*.db
+*.db-wal
+*.db-shm
+device-identity.json
+worker-identity.json

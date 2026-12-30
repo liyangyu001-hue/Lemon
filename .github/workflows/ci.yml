@@ -7,7 +7,7 @@ on:
     branches: [main]
 
 jobs:
-  verify:
+  frontend:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -24,11 +24,20 @@ jobs:
       - name: Type check (lint)
         run: npm run lint
 
-      - name: Run unit tests
+      - name: Run unit tests (incl. 9-locale parity)
         run: npm test
 
-      - name: Build Electron and frontend bundles
-        run: npm run build:electron
+      - name: Build frontend dist/
+        run: npm run build
 
-      - name: Zero-key Electron server smoke regression
-        run: npm run smoke:electron
+  rust:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Run Rust protocol, server & worker tests
+        run: cargo test --workspace --exclude lemon-desktop

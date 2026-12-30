@@ -1123,4 +1123,70 @@ export async function sendDailyBriefPush(payload?: {
   return postJson('/api/push/daily-brief', payload || {});
 }
 
+// --- v2.0.0 Zero-Trust LAN Pairing & mDNS Discovery API ---
+
+export interface DiscoveredLanPeer {
+  deviceId: string;
+  name: string;
+  role: string;
+  host: string;
+  port: number;
+  url: string;
+  appVersion: string;
+  protocolVersion: number;
+  lastSeen: string;
+}
+
+export interface DiscoveredPeersResponse {
+  serviceType: string;
+  mdnsActive: boolean;
+  masterDeviceId: string;
+  peers: DiscoveredLanPeer[];
+}
+
+export interface PairingPinResponse {
+  pin: string;
+  expiresAt: string;
+  ttlSeconds: number;
+  masterDeviceId: string;
+  commandHint: string;
+}
+
+export interface PairedDeviceItem {
+  deviceId: string;
+  name: string;
+  os: string;
+  gpuName: string;
+  publicKeyHex: string;
+  pairedAt: string;
+  lastSeen: string;
+  revoked: boolean;
+  online: boolean;
+}
+
+export async function fetchDiscoveredPeers(): Promise<DiscoveredPeersResponse> {
+  const res = await fetch('/api/v1/cluster/discovered');
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `Discovery failed (HTTP ${res.status})`);
+  return data;
+}
+
+export async function generatePairingPin(): Promise<PairingPinResponse> {
+  return postJson('/api/v1/pair/pin', {});
+}
+
+export async function fetchPairedDevices(): Promise<{ masterDeviceId: string; devices: PairedDeviceItem[] }> {
+  const res = await fetch('/api/v1/pair/devices');
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `Failed to load devices (HTTP ${res.status})`);
+  return data;
+}
+
+export async function revokePairedDevice(deviceId: string): Promise<{ ok: boolean; deviceId: string }> {
+  const res = await fetch(`/api/v1/pair/devices/${encodeURIComponent(deviceId)}`, { method: 'DELETE' });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `Failed to revoke device (HTTP ${res.status})`);
+  return data;
+}
+
 

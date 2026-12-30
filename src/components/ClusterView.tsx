@@ -74,6 +74,7 @@ import {
   generateQuickJoinCommands,
 } from '../lib/clusterDaemonTemplates';
 import { AgentAvatar } from './AgentAvatar';
+import { LanPairingCard } from './LanPairingCard';
 import { MarkdownView } from './MarkdownView';
 
 interface ClusterViewProps {
@@ -2398,6 +2399,7 @@ export function ClusterView({ agents, onSaveAsNote }: ClusterViewProps) {
           {/* TAB 3: DAEMON SCRIPT */}
           {subTab === 'daemon' && (
             <section className="space-y-4">
+              <LanPairingCard />
               {/* 30-Second One-Line Quick Join Card */}
               <div className="bg-blue-50/70 border border-blue-200 rounded-xl p-5 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">

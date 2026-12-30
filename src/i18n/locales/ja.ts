@@ -310,4 +310,13 @@ export const ja: LocaleDictionary = {
   'battleReport.nextSteps': '次のアクション',
   'battleReport.participants': '参加メンバー',
   'battleReport.generatedAt': '作成: {date}',
+
+  // v2.0 Zero-Trust LAN Pairing & mDNS
+  'cluster.pairTitle': 'ゼロトラスト LAN ペアリング & mDNS (v2.0)',
+  'cluster.pairGeneratePin': '6桁 PIN を生成',
+  'cluster.pairMasterId': 'マスターデバイス ID',
+  'cluster.pairPinHint': '5分間有効・1回限り・Ed25519 署名検証',
+  'cluster.pairDevicesTitle': 'ペアリング済み信頼デバイス',
+  'cluster.pairRevoke': '取り消し',
+  'cluster.pairDiscoveredTitle': 'mDNS 検出済み LAN ピア',
 };

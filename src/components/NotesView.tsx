@@ -13,6 +13,7 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
+import { useI18n } from '../i18n/I18nContext';
 import { MarkdownView } from './MarkdownView';
 import { runNoteAssist } from '../lib/apiClient';
 import { getTodayIso } from '../lib/seedData';
@@ -34,6 +35,14 @@ interface NotesViewProps {
 }
 
 const FOLDERS = ['全部', '架构设计', '产品规划', '会议纪要', '个人复盘', '灵感随笔'];
+const FOLDER_LABEL_KEYS: Record<string, string> = {
+  全部: 'notes.folders.all',
+  架构设计: 'notes.folders.arch',
+  产品规划: 'notes.folders.product',
+  会议纪要: 'notes.folders.meeting',
+  个人复盘: 'notes.folders.review',
+  灵感随笔: 'notes.folders.idea',
+};
 
 export function NotesView({
   notes,
@@ -44,6 +53,8 @@ export function NotesView({
   onCreateTask,
   onCreateEvent,
 }: NotesViewProps) {
+  const { t } = useI18n();
+  const folderLabel = (f: string) => (FOLDER_LABEL_KEYS[f] ? t(FOLDER_LABEL_KEYS[f]) : f);
   const [search, setSearch] = useState('');
   const [activeFolder, setActiveFolder] = useState('全部');
   const [selectedId, setSelectedId] = useState<string>(notes[0]?.id || '');
@@ -284,7 +295,7 @@ export function NotesView({
       >
         <div className="p-4 border-b border-slate-200 space-y-3">
           <div className="flex items-center justify-between gap-2">
-            <h2 className="text-base font-semibold text-slate-900">知识笔记库</h2>
+            <h2 className="text-base font-semibold text-slate-900">{t('nav.notes')}</h2>
             <div className="flex items-center gap-1.5 shrink-0">
               <input
                 ref={importInputRef}
@@ -312,7 +323,7 @@ export function NotesView({
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-lg transition-colors whitespace-nowrap"
               >
                 <Plus className="w-3.5 h-3.5" />
-                新建
+                {t('notes.newNote')}
               </button>
             </div>
           </div>
@@ -332,7 +343,7 @@ export function NotesView({
             />
           </div>
 
-          <div className="flex items-center gap-1 overflow-x-auto pb-1">
+          <div className="flex items-center gap-1 overflow-x-auto no-scrollbar pb-1">
             {FOLDERS.map((f) => (
               <button
                 key={f}
@@ -344,7 +355,7 @@ export function NotesView({
                     : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
                 }`}
               >
-                {f}
+                {folderLabel(f)}
               </button>
             ))}
           </div>
@@ -382,7 +393,7 @@ export function NotesView({
                     {note.content.replace(/[#*`]/g, '').slice(0, 90) || '空白笔记'}
                   </p>
                   <div className="flex items-center gap-2 text-[11px] text-slate-400 mt-2">
-                    <span>{note.folder}</span>
+                    <span>{folderLabel(note.folder)}</span>
                     {note.tags.length > 0 && (
                       <>
                         <span aria-hidden="true">·</span>
@@ -494,34 +505,34 @@ export function NotesView({
             </div>
 
             {/* AI Assistance Action Strip */}
-            <div className="flex flex-wrap items-center gap-2 px-5 py-2.5 bg-[#F8FAFC] border-b border-slate-200">
-              <span className="text-xs font-medium text-slate-500 flex items-center gap-1.5 mr-1">
+            <div className="flex items-center gap-2 px-5 py-2.5 bg-[#F8FAFC] border-b border-slate-200 overflow-x-auto no-scrollbar">
+              <span className="text-xs font-medium text-slate-500 flex items-center gap-1.5 mr-1 whitespace-nowrap shrink-0">
                 <Sparkles className="w-3.5 h-3.5 text-[#2563EB]" />
-                Lemon 智能整理
+                Lemon
               </span>
               <button
                 type="button"
                 disabled={aiLoading !== null}
                 onClick={() => void handleAiAssist('summarize')}
-                className="px-2.5 py-1 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:border-slate-300 rounded-md transition-colors whitespace-nowrap disabled:opacity-50"
+                className="px-2.5 py-1 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:border-slate-300 rounded-md transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
               >
-                {aiLoading === 'summarize' ? '提炼中...' : '提炼摘要'}
+                {aiLoading === 'summarize' ? t('common.loading') : t('notes.ai.summarize')}
               </button>
               <button
                 type="button"
                 disabled={aiLoading !== null}
                 onClick={() => void handleAiAssist('structure')}
-                className="px-2.5 py-1 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:border-slate-300 rounded-md transition-colors whitespace-nowrap disabled:opacity-50"
+                className="px-2.5 py-1 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:border-slate-300 rounded-md transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
               >
-                {aiLoading === 'structure' ? '排版中...' : '结构化整理'}
+                {aiLoading === 'structure' ? t('common.loading') : t('notes.ai.structure')}
               </button>
               <button
                 type="button"
                 disabled={aiLoading !== null}
                 onClick={() => void handleAiAssist('extract_actions')}
-                className="px-2.5 py-1 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:border-slate-300 rounded-md transition-colors whitespace-nowrap disabled:opacity-50"
+                className="px-2.5 py-1 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:border-slate-300 rounded-md transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
               >
-                {aiLoading === 'extract_actions' ? '提取中...' : '提取日程与任务'}
+                {aiLoading === 'extract_actions' ? t('common.loading') : t('notes.ai.extract')}
               </button>
             </div>
 
@@ -569,7 +580,7 @@ export function NotesView({
                     >
                       {FOLDERS.filter((f) => f !== '全部').map((f) => (
                         <option key={f} value={f}>
-                          {f}
+                          {folderLabel(f)}
                         </option>
                       ))}
                     </select>

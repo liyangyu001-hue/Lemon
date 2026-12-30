@@ -105,10 +105,23 @@ export function useWorkspaceStore() {
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>(initialRef.current.chatMessages);
   const [connectors, setConnectors] = useState<ServerConnector[]>(initialRef.current.connectors);
 
-  // Persist local workspace whenever signed out
+  // Persist local workspace (always persist chatMessages & connectors locally even in cloud mode,
+  // since Firestore sync does not subscribe to those two collections)
   useEffect(() => {
-    if (user) return;
     try {
+      if (user) {
+        const raw = window.localStorage.getItem(STORAGE_KEY);
+        const existing = raw ? (JSON.parse(raw) as Partial<LocalSnapshot>) : {};
+        window.localStorage.setItem(
+          STORAGE_KEY,
+          JSON.stringify({
+            ...existing,
+            chatMessages,
+            connectors,
+          })
+        );
+        return;
+      }
       const payload: LocalSnapshot = {
         profile,
         notes,

@@ -6,12 +6,15 @@ import {
   BarChart3,
   BookmarkPlus,
   CheckCircle2,
+  ClipboardList,
   Download,
   Eye,
   EyeOff,
   FileCheck2,
   FolderLock,
   GitBranch,
+  MoreHorizontal,
+  Pin,
   Play,
   Plus,
   Search,
@@ -19,9 +22,11 @@ import {
   Server,
   Square,
   Trash2,
+  Trophy,
   Users,
   X,
 } from 'lucide-react';
+import { useI18n } from '../i18n/I18nContext';
 import { AgentAvatar } from './AgentAvatar';
 import { ActionSandboxPanel } from './ActionSandboxPanel';
 import { BattleReportCardModal } from './BattleReportCardModal';
@@ -153,8 +158,11 @@ export function CollabWorkflowView({
   initialCoworkPrompt,
   onConsumeTourPreset,
 }: CollabWorkflowViewProps) {
+  const { t } = useI18n();
   const [subTab, setSubTab] = useState<'cowork' | 'sandbox' | 'workflows' | 'gateway'>('cowork');
   const [showStudio, setShowStudio] = useState(true);
+  const [showReportsDrawer, setShowReportsDrawer] = useState(false);
+  const [showRoomMenu, setShowRoomMenu] = useState(false);
   const [sceneTemplate, setSceneTemplate] = useState<StudioSceneTemplate>(initialSceneTemplate || 'warm');
   const [spaceSummaries, setSpaceSummaries] = useState<Record<string, AgentSpaceSummary>>({});
   const [toast, setToast] = useState<string | null>(null);
@@ -744,50 +752,47 @@ export function CollabWorkflowView({
           </p>
         </div>
 
-        <div className="grid grid-cols-4 w-full lg:w-auto lg:inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg shrink-0">
+        <div className="inline-flex overflow-x-auto no-scrollbar max-w-full items-center gap-1 p-1 bg-slate-100 rounded-lg shrink-0">
           <button
             type="button"
             onClick={() => setSubTab('cowork')}
-            className={`inline-flex items-center justify-center gap-1.5 px-2 sm:px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+            className={`inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
               subTab === 'cowork' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
             }`}
           >
             <Users className="w-3.5 h-3.5 shrink-0" />
-            <span className="sm:hidden">结伴</span>
-            <span className="hidden sm:inline">结伴工作台</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setSubTab('sandbox')}
-            className={`inline-flex items-center justify-center gap-1.5 px-2 sm:px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
-              subTab === 'sandbox' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            <FolderLock className="w-3.5 h-3.5 shrink-0" />
-            <span className="sm:hidden">沙箱</span>
-            <span className="hidden sm:inline">真干活沙箱</span>
+            <span>{t('collab.tabs.cowork')}</span>
           </button>
           <button
             type="button"
             onClick={() => setSubTab('workflows')}
-            className={`inline-flex items-center justify-center gap-1.5 px-2 sm:px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+            className={`inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
               subTab === 'workflows' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
             }`}
           >
             <GitBranch className="w-3.5 h-3.5 shrink-0" />
-            <span className="sm:hidden">工作流({workflows.length})</span>
-            <span className="hidden sm:inline">自动化工作流（{workflows.length}）</span>
+            <span>{t('collab.tabs.workflows')} ({workflows.length})</span>
+          </button>
+          <span className="h-4 w-px bg-slate-300/80 mx-0.5 shrink-0" aria-hidden="true" />
+          <button
+            type="button"
+            onClick={() => setSubTab('sandbox')}
+            className={`inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+              subTab === 'sandbox' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <FolderLock className="w-3.5 h-3.5 shrink-0" />
+            <span>{t('collab.tabs.sandbox')}</span>
           </button>
           <button
             type="button"
             onClick={() => setSubTab('gateway')}
-            className={`inline-flex items-center justify-center gap-1.5 px-2 sm:px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+            className={`inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
               subTab === 'gateway' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
             }`}
           >
             <Server className="w-3.5 h-3.5 shrink-0" />
-            <span className="sm:hidden">网关({connectors.length})</span>
-            <span className="hidden sm:inline">服务网关（{connectors.length}）</span>
+            <span>{t('collab.tabs.gateway')} ({connectors.length})</span>
           </button>
         </div>
       </section>
@@ -804,29 +809,19 @@ export function CollabWorkflowView({
       {/* VIEW A: CO-WORK ROOM */}
       {subTab === 'cowork' && (
         <div className="space-y-4">
-          <div className="flex items-center justify-end">
-            <button
-              type="button"
-              onClick={() => setShowStudio((v) => !v)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-600 bg-white border border-slate-200 rounded-lg hover:bg-slate-50"
-            >
-              {showStudio ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-              {showStudio ? '收起 3D 工作室' : '展开 3D 工作室'}
-            </button>
-          </div>
           {showStudio && (
             <Suspense
               fallback={
                 <div className="bg-white border border-slate-200 rounded-xl h-[380px] flex flex-col items-center justify-center gap-2">
                   <div className="w-6 h-6 border-2 border-slate-200 border-t-[#2563EB] rounded-full animate-spin" />
-                  <p className="text-xs text-slate-500">正在按需加载 3D 像素水果工作室…</p>
+                  <p className="text-xs text-slate-500">{t('common.loading')}</p>
                 </div>
               }
             >
               <VisualOfficeStage
                 agents={agents}
                 activeCoworkAgentIds={activeSession?.participantAgentIds || agents.slice(0, 3).map((a) => a.id)}
-                coworkTopic={activeSession?.topic || '团队结伴协作'}
+                coworkTopic={activeSession?.topic || t('collab.tabs.cowork')}
                 coworkMode={activeSession?.mode || 'relay'}
                 coworkRunning={coworkRunning}
                 activeSpeakerAgentId={activeSpeakerAgentId}
@@ -844,16 +839,24 @@ export function CollabWorkflowView({
             </Suspense>
           )}
 
-          {/* Collectible Squad Battle Reports Timeline Strip */}
-          {battleReports.length > 0 && (
+          {/* Toggleable Squad Battle Reports Drawer (keeps chat & composer above the fold) */}
+          {showReportsDrawer && battleReports.length > 0 && (
             <div className="bg-white border border-slate-200 rounded-xl p-3.5 space-y-2.5">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-slate-800">
-                  🏆 战队战报时间线（持久化资产 · {battleReports.length} 张）
+                <span className="text-xs font-semibold text-slate-800 inline-flex items-center gap-1.5">
+                  <Trophy className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                  {t('collab.battleReports', { count: battleReports.length })}
                 </span>
-                <span className="text-[11px] text-slate-400">清缓存不丢 · 支持只读分享链接</span>
+                <button
+                  type="button"
+                  onClick={() => setShowReportsDrawer(false)}
+                  className="p-1 text-slate-400 hover:text-slate-700 rounded-md"
+                  aria-label={t('common.close')}
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
               </div>
-              <div className="flex gap-2.5 overflow-x-auto pb-1">
+              <div className="flex gap-2.5 overflow-x-auto no-scrollbar pb-1">
                 {battleReports.slice(0, 8).map((rep) => (
                   <button
                     key={rep.id}
@@ -861,14 +864,15 @@ export function CollabWorkflowView({
                     onClick={() => setActiveReportModal(rep)}
                     className="shrink-0 w-56 text-left p-2.5 rounded-lg border border-slate-200 bg-[#F8FAFC] hover:border-blue-300 hover:bg-white transition-all space-y-1"
                   >
-                    <p className="text-xs font-semibold text-slate-900 truncate">
-                      {rep.pinned ? '📌 ' : ''}{rep.topic}
+                    <p className="text-xs font-semibold text-slate-900 truncate flex items-center gap-1">
+                      {rep.pinned && <Pin className="w-3.5 h-3.5 text-amber-500 shrink-0" />}
+                      <span className="truncate">{rep.topic}</span>
                     </p>
-                    <p className="text-[10px] text-slate-500 truncate">
-                      {rep.participants.map((p) => `${p.fruitEmoji}${p.name}`).join(' · ') || '水果战队'}
+                    <p className="text-[11px] text-slate-500 truncate">
+                      {rep.participants.map((p) => `${p.fruitEmoji}${p.name}`).join(' · ') || 'Squad'}
                     </p>
-                    <p className="text-[10px] text-slate-400 font-mono">
-                      {rep.stats.totalTurns} 轮 · {rep.stats.totalChars} 字
+                    <p className="text-[11px] text-slate-400 font-mono">
+                      {rep.stats.totalTurns} turns · {rep.stats.totalChars} chars
                     </p>
                   </button>
                 ))}
@@ -1004,99 +1008,182 @@ export function CollabWorkflowView({
               <>
                 <div className="shrink-0 p-4 border-b border-slate-200 space-y-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <h3 className="text-base font-semibold text-slate-900">{activeSession.topic}</h3>
+                    <div className="min-w-0">
+                      <h3 className="text-base font-semibold text-slate-900 truncate">{activeSession.topic}</h3>
                       <p className="text-xs text-slate-500 mt-0.5">
-                        协作模式：{MODE_LABELS[activeSession.mode]} · 共 {activeSession.messages.length} 条讨论
+                        {MODE_LABELS[activeSession.mode]} · {activeSession.messages.length}
                       </p>
                     </div>
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {activeSession.messages.some((m) => m.senderType === 'agent') && (
-                        <>
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              const card = buildBattleReportFromSession({
-                                sessionId: activeSession.id,
-                                topic: activeSession.topic,
-                                mode: activeSession.mode,
-                                sceneTemplate,
-                                summary: activeSession.summary,
-                                messages: activeSession.messages,
-                                agents,
-                                snapshotDataUrl: latestSnapshotUrl,
-                              });
-                              try {
-                                const res = await saveBattleReport(card);
-                                setBattleReports(res.reports);
-                                setActiveReportModal(res.report);
-                                flashToast('已生成并持久化「战队战报卡片」，支持分享链接与追问复用！');
-                              } catch {
-                                const next = mergeBattleReports(battleReports, [card]);
-                                setBattleReports(next);
-                                setActiveReportModal(card);
-                                flashToast('已在本地生成战报卡片');
-                              }
-                            }}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-lg whitespace-nowrap"
-                          >
-                            <FileCheck2 className="w-3.5 h-3.5" />
-                            生成战报卡片
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const card = buildBattleReportFromSession({
-                                sessionId: activeSession.id,
-                                topic: activeSession.topic,
-                                mode: activeSession.mode,
-                                sceneTemplate,
-                                summary: activeSession.summary,
-                                messages: activeSession.messages,
-                                agents,
-                              });
-                              const md = exportBattleReportMarkdown(card);
-                              const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
-                              const url = URL.createObjectURL(blob);
-                              const a = document.createElement('a');
-                              a.href = url;
-                              a.download = `lemon-${activeSession.id}.md`;
-                              a.click();
-                              URL.revokeObjectURL(url);
-                              flashToast('已导出逐字一致的 Markdown / PRD 文件');
-                            }}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg whitespace-nowrap"
-                          >
-                            <Download className="w-3.5 h-3.5" />
-                            导出 .md
-                          </button>
-                        </>
+                    <div className="flex items-center gap-1.5 relative shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setShowStudio((v) => !v)}
+                        title={showStudio ? t('collab.hideStudio') : t('collab.showStudio')}
+                        aria-label={showStudio ? t('collab.hideStudio') : t('collab.showStudio')}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-600 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 whitespace-nowrap"
+                      >
+                        {showStudio ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                        <span className="hidden sm:inline">{showStudio ? t('collab.hideStudio') : t('collab.showStudio')}</span>
+                      </button>
+
+                      {battleReports.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setShowReportsDrawer((v) => !v)}
+                          className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg border whitespace-nowrap ${
+                            showReportsDrawer
+                              ? 'bg-amber-50 text-amber-800 border-amber-300'
+                              : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                          }`}
+                        >
+                          <Trophy className="w-3.5 h-3.5 text-amber-500" />
+                          <span className="hidden sm:inline">{t('collab.battleReports', { count: battleReports.length })}</span>
+                          <span className="sm:hidden">{battleReports.length}</span>
+                        </button>
                       )}
-                      {activeSession.summary && (
+
+                      {activeSession.messages.some((m) => m.senderType === 'agent') && (
                         <button
                           type="button"
                           onClick={async () => {
-                            await onSaveAsNote({
-                              title: `结伴共创结论：${activeSession.topic}`,
-                              content: activeSession.summary,
-                              folder: '会议纪要',
-                              tags: ['结伴协作'],
-                              pinned: false,
-                              sourceAgent: '多智能体团队',
+                            const card = buildBattleReportFromSession({
+                              sessionId: activeSession.id,
+                              topic: activeSession.topic,
+                              mode: activeSession.mode,
+                              sceneTemplate,
+                              summary: activeSession.summary,
+                              messages: activeSession.messages,
+                              agents,
+                              snapshotDataUrl: latestSnapshotUrl,
                             });
-                            flashToast('协作共识已保存至知识笔记库');
+                            try {
+                              const res = await saveBattleReport(card);
+                              setBattleReports(res.reports);
+                              setActiveReportModal(res.report);
+                              flashToast('已生成并持久化「战队战报卡片」，支持分享链接与追问复用！');
+                            } catch {
+                              const next = mergeBattleReports(battleReports, [card]);
+                              setBattleReports(next);
+                              try {
+                                window.localStorage.setItem(
+                                  'lemon_battle_reports_v1',
+                                  JSON.stringify({ version: 1, reports: next })
+                                );
+                              } catch {
+                                // ignore storage quota errors
+                              }
+                              setActiveReportModal(card);
+                              flashToast('已在本地生成并持久化战报卡片');
+                            }
                           }}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg whitespace-nowrap"
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-lg whitespace-nowrap"
                         >
-                          <BookmarkPlus className="w-3.5 h-3.5" />
-                          共识存为笔记
+                          <FileCheck2 className="w-3.5 h-3.5" />
+                          {t('collab.generateReport')}
                         </button>
                       )}
+
+                      {/* Compact ⋯ menu for secondary room actions */}
+                      <div className="relative">
+                        <button
+                          type="button"
+                          aria-label={t('collab.moreActions')}
+                          onClick={() => setShowRoomMenu((v) => !v)}
+                          className={`p-1.5 rounded-lg border transition-colors ${
+                            showRoomMenu
+                              ? 'bg-slate-900 text-white border-slate-900'
+                              : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                          }`}
+                        >
+                          <MoreHorizontal className="w-4 h-4" />
+                        </button>
+                        {showRoomMenu && (
+                          <div
+                            className="absolute right-0 mt-1.5 w-44 bg-white border border-slate-200 rounded-xl shadow-lg py-1 z-30"
+                            onMouseLeave={() => setShowRoomMenu(false)}
+                          >
+                            {activeSession.messages.some((m) => m.senderType === 'agent') && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const card = buildBattleReportFromSession({
+                                    sessionId: activeSession.id,
+                                    topic: activeSession.topic,
+                                    mode: activeSession.mode,
+                                    sceneTemplate,
+                                    summary: activeSession.summary,
+                                    messages: activeSession.messages,
+                                    agents,
+                                  });
+                                  const md = exportBattleReportMarkdown(card);
+                                  const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+                                  const url = URL.createObjectURL(blob);
+                                  const a = document.createElement('a');
+                                  a.href = url;
+                                  a.download = `lemon-${activeSession.id}.md`;
+                                  a.click();
+                                  URL.revokeObjectURL(url);
+                                  setShowRoomMenu(false);
+                                  flashToast('已导出逐字一致的 Markdown / PRD 文件');
+                                }}
+                                className="w-full px-3 py-2 text-left text-xs text-slate-700 hover:bg-slate-50 flex items-center gap-2"
+                              >
+                                <Download className="w-3.5 h-3.5 text-slate-400" />
+                                {t('collab.exportMd')}
+                              </button>
+                            )}
+                            {activeSession.summary && (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  setShowRoomMenu(false);
+                                  await onSaveAsNote({
+                                    title: `结伴共创结论：${activeSession.topic}`,
+                                    content: activeSession.summary,
+                                    folder: '会议纪要',
+                                    tags: ['结伴协作'],
+                                    pinned: false,
+                                    sourceAgent: '多智能体团队',
+                                  });
+                                  flashToast('协作共识已保存至知识笔记库');
+                                }}
+                                className="w-full px-3 py-2 text-left text-xs text-slate-700 hover:bg-slate-50 flex items-center gap-2"
+                              >
+                                <BookmarkPlus className="w-3.5 h-3.5 text-slate-400" />
+                                {t('collab.saveConsensus')}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setShowStatsPanel((prev) => !prev);
+                                setShowRoomMenu(false);
+                              }}
+                              className="w-full px-3 py-2 text-left text-xs text-slate-700 hover:bg-slate-50 flex items-center gap-2"
+                            >
+                              <BarChart3 className="w-3.5 h-3.5 text-slate-400" />
+                              {t('collab.stats')}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setCwShowSearch((prev) => !prev);
+                                if (cwShowSearch) setCwSearchQuery('');
+                                setShowRoomMenu(false);
+                              }}
+                              className="w-full px-3 py-2 text-left text-xs text-slate-700 hover:bg-slate-50 flex items-center gap-2"
+                            >
+                              <Search className="w-3.5 h-3.5 text-slate-400" />
+                              {t('collab.searchChannel')}
+                            </button>
+                          </div>
+                        )}
+                      </div>
                     </div>
                   </div>
 
                   {/* Participating Agents */}
-                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <div className="flex items-center gap-2 pt-1 overflow-x-auto no-scrollbar">
                     {activeSession.participantAgentIds.map((id) => {
                       const ag = agents.find((a) => a.id === id);
                       if (!ag) return null;
@@ -1107,13 +1194,13 @@ export function CollabWorkflowView({
                           type="button"
                           onClick={() => handleToggleSessionParticipant(ag.id)}
                           title="点击移出本场群聊"
-                          className={`inline-flex items-center gap-1.5 px-2 py-1 text-xs rounded-full border ${
+                          className={`inline-flex items-center gap-1.5 px-2 py-1 text-xs rounded-full border shrink-0 whitespace-nowrap ${
                             ag.personality ? pMeta.chipClass : 'bg-slate-50 border-slate-200 text-slate-700'
                           }`}
                         >
                           <AgentAvatar src={ag.avatar} name={ag.name} size="sm" />
                           <span className="font-medium">{ag.name}</span>
-                          <span className="text-[10px] opacity-80">{pMeta.emoji}</span>
+                          <span className="text-[11px] opacity-80">{pMeta.emoji}</span>
                         </button>
                       );
                     })}
@@ -1121,35 +1208,12 @@ export function CollabWorkflowView({
                       <button
                         type="button"
                         onClick={handleInviteAllAgents}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-[#2563EB] bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-full"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-[#2563EB] bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-full shrink-0 whitespace-nowrap"
                       >
-                        <Users className="w-3 h-3" />
-                        全员拉入群聊（{agents.length} 人）
+                        <Users className="w-3.5 h-3.5" />
+                        {t('collab.inviteAll')} ({agents.length})
                       </button>
                     )}
-                    <button
-                      type="button"
-                      onClick={() => setShowStatsPanel((prev) => !prev)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-full"
-                    >
-                      <BarChart3 className="w-3 h-3" />
-                      {showStatsPanel ? '隐藏统计' : '查看统计'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setCwShowSearch((prev) => !prev);
-                        if (cwShowSearch) setCwSearchQuery('');
-                      }}
-                      className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded-full border ${
-                        cwShowSearch
-                          ? 'bg-slate-900 text-white border-slate-900'
-                          : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
-                      }`}
-                    >
-                      <Search className="w-3 h-3" />
-                      搜频道
-                    </button>
                   </div>
                 </div>
 
@@ -1236,8 +1300,9 @@ export function CollabWorkflowView({
                       onClick={() => setShowSummaryPanel((prev) => !prev)}
                       className="w-full px-5 py-2 flex items-center justify-between gap-2 text-left hover:bg-slate-100/80 transition-colors"
                     >
-                      <span className="text-xs font-semibold text-slate-800 truncate">
-                        📋 最新群聊汇报汇总：{activeSession.summary.replace(/[#*`>\s]+/g, ' ').trim().slice(0, 48)}…
+                      <span className="text-xs font-semibold text-slate-800 truncate inline-flex items-center gap-1.5 min-w-0">
+                        <ClipboardList className="w-3.5 h-3.5 text-[#2563EB] shrink-0" />
+                        <span className="truncate">{activeSession.summary.replace(/[#*`>\s]+/g, ' ').trim().slice(0, 48)}…</span>
                       </span>
                       <span className="text-[11px] font-medium text-[#2563EB] shrink-0">
                         {showSummaryPanel ? '收起汇总' : '展开查看'}

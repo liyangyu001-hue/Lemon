@@ -18,6 +18,7 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
+import { useI18n } from '../i18n/I18nContext';
 import { AgentAvatar } from './AgentAvatar';
 import {
   buildAgentWorkstation,
@@ -132,6 +133,7 @@ export function VisualOfficeStage({
   onDirectChatAgent,
   onCaptureSnapshot,
 }: VisualOfficeStageProps) {
+  const { t } = useI18n();
   const mountRef = useRef<HTMLDivElement | null>(null);
   const labelRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const badgeTextRefs = useRef<Record<string, HTMLSpanElement | null>>({});
@@ -521,7 +523,7 @@ export function VisualOfficeStage({
 
         if (expr !== r.currentExpr) {
           r.currentExpr = expr;
-          drawPixelFruitFaceCanvas(r.faceCanvas, expr, r.isDarkVisor, r.isDarkSkin);
+          drawPixelFruitFaceCanvas(r.faceCanvas, expr, r.isDarkVisor, r.isDarkSkin, r.isRedFlesh);
           r.faceTex.needsUpdate = true;
         }
 
@@ -693,17 +695,18 @@ export function VisualOfficeStage({
           <Box className="w-4 h-4 text-[#2563EB] shrink-0" />
           <div className="min-w-0">
             <h3 className="text-sm font-semibold text-slate-900 truncate">
-              3D 可视化协作工作室 · {activeSceneMeta.name}
+              {t('studio.title')} · {activeSceneMeta.name}
             </h3>
             <p className="text-[11px] text-slate-500 truncate">
-              {coworkTopic || '自由协作'} · {MODE_LABELS[coworkMode]} · {agents.length} 位精装等轴测角色（拖拽旋转 · 滚轮缩放 · 点击角色）
+              {coworkTopic || t('collab.tabs.cowork')} · {MODE_LABELS[coworkMode]} · {agents.length}
             </p>
           </div>
         </div>
 
+        {!showLightweightMobile && (
         <div className="flex flex-wrap items-center gap-1.5 min-w-0 max-w-full">
           {/* 5 Scene Templates Switcher */}
-          <div className="inline-flex p-0.5 bg-slate-100 rounded-lg text-[11px] overflow-x-auto max-w-full">
+          <div className="inline-flex p-0.5 bg-slate-100 rounded-lg text-[11px] overflow-x-auto no-scrollbar max-w-full">
             {STUDIO_SCENE_TEMPLATES.map((tpl) => (
               <button
                 key={tpl.id}
@@ -751,7 +754,7 @@ export function VisualOfficeStage({
                 : 'bg-[#F8FAFC] text-slate-600 border-slate-200 hover:text-slate-900'
             }`}
           >
-            {demoActions ? <Square className="w-3 h-3 fill-current" /> : <Play className="w-3 h-3" />}
+            {demoActions ? <Square className="w-3.5 h-3.5 fill-current" /> : <Play className="w-3.5 h-3.5" />}
             {demoActions ? '停止演练' : '动作演练'}
           </button>
 
@@ -781,7 +784,7 @@ export function VisualOfficeStage({
 
           <button
             type="button"
-            aria-label={expanded ? '收起工作室画幅' : '放大工作室画幅'}
+            aria-label={expanded ? t('common.close') : t('studio.fullscreen')}
             onClick={() => setExpanded((prev) => !prev)}
             className="p-1.5 text-slate-500 hover:text-slate-900 bg-[#F8FAFC] border border-slate-200 rounded-lg"
           >
@@ -790,13 +793,23 @@ export function VisualOfficeStage({
 
           <button
             type="button"
-            aria-label="重置 3D 视角"
+            aria-label={t('studio.resetCamera')}
             onClick={() => resetCamRef.current?.()}
             className="p-1.5 text-slate-500 hover:text-slate-900 bg-[#F8FAFC] border border-slate-200 rounded-lg"
           >
             <RotateCcw className="w-3.5 h-3.5" />
           </button>
         </div>
+        )}
+        {showLightweightMobile && (
+          <button
+            type="button"
+            onClick={() => setForceMobile3d(true)}
+            className="px-2.5 py-1.5 text-[11px] font-medium text-blue-700 bg-blue-50 border border-blue-200 rounded-lg shrink-0 whitespace-nowrap"
+          >
+            3D 预览
+          </button>
+        )}
       </div>
 
       {/* Mobile Portrait Graceful Fruit Squad View (zero overlap, zero horizontal scroll) */}
@@ -806,13 +819,6 @@ export function VisualOfficeStage({
             <p className="text-xs font-medium text-slate-600">
               移动端已自动切换为轻量水果视图（省电且零重叠）
             </p>
-            <button
-              type="button"
-              onClick={() => setForceMobile3d(true)}
-              className="px-2.5 py-1 text-[11px] font-medium text-blue-700 bg-blue-50 border border-blue-200 rounded-lg shrink-0"
-            >
-              切换 3D 预览
-            </button>
           </div>
           <div className="grid grid-cols-1 gap-2.5">
             {agents.map((agent, idx) => {

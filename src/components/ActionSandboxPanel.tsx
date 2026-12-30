@@ -11,6 +11,7 @@ import {
   Trash2,
   XCircle,
 } from 'lucide-react';
+import { useI18n } from '../i18n/I18nContext';
 import {
   approveSandboxAction,
   deleteSandboxAction,
@@ -26,6 +27,7 @@ interface ActionSandboxPanelProps {
 }
 
 export function ActionSandboxPanel({ onToast }: ActionSandboxPanelProps) {
+  const { t } = useI18n();
   const [workspaceRoot, setWorkspaceRoot] = useState('');
   const [proposals, setProposals] = useState<ActionProposal[]>([]);
   const [loading, setLoading] = useState(true);
@@ -139,10 +141,10 @@ export function ActionSandboxPanel({ onToast }: ActionSandboxPanelProps) {
           <div className="space-y-1">
             <h3 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
               <FolderLock className="w-4 h-4 text-[#2563EB]" />
-              真干活沙箱（Orkas + SafeAgents 审批 Diff 护栏）
+              {t('sandbox.title')}
             </h3>
             <p className="text-xs text-slate-500">
-              所有文件写入与命令执行强制隔离在沙箱目录内，且<strong>必须由你先看 Diff 再点击「批准并执行」</strong>。
+              {t('sandbox.subtitle')} · {t('sandbox.workspaceHint')}
             </p>
           </div>
           <button
@@ -151,16 +153,19 @@ export function ActionSandboxPanel({ onToast }: ActionSandboxPanelProps) {
             className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg whitespace-nowrap shrink-0"
           >
             <Plus className="w-3.5 h-3.5" />
-            新建文件草案
+            {t('sandbox.newProposal')}
           </button>
         </div>
 
         {workspaceRoot && (
-          <div className="px-3 py-2 rounded-lg bg-[#F8FAFC] border border-slate-200 text-[11px] text-slate-600 flex items-center gap-2">
-            <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-            <span className="truncate">
-              当前隔离工作目录：<code className="font-mono text-slate-900">{workspaceRoot}</code>
+          <div className="px-3 py-2 rounded-lg bg-[#F8FAFC] border border-slate-200 text-[11px] text-slate-600 flex flex-wrap items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-2 min-w-0">
+              <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+              <span className="truncate">
+                {t('sandbox.targetPath')}: <code className="font-mono text-slate-900">{workspaceRoot}</code>
+              </span>
             </span>
+            <span className="text-[11px] text-slate-500 shrink-0">{t('sandbox.workspaceHint')}</span>
           </div>
         )}
 
@@ -240,8 +245,8 @@ export function ActionSandboxPanel({ onToast }: ActionSandboxPanelProps) {
       ) : proposals.length === 0 ? (
         <div className="bg-white border border-dashed border-slate-300 rounded-xl p-10 text-center space-y-1.5">
           <FileCode2 className="w-7 h-7 text-slate-400 mx-auto" />
-          <p className="text-sm font-medium text-slate-700">沙箱队列为空</p>
-          <p className="text-xs text-slate-500">在上方输入一个交付目标，Blueberry 会自动生成 `PLAN.md` 和带 Diff 的代码草案等你拍板。</p>
+          <p className="text-sm font-medium text-slate-700">{t('sandbox.empty')}</p>
+          <p className="text-xs text-slate-500">{t('sandbox.subtitle')}</p>
         </div>
       ) : (
         <div className="space-y-3">
@@ -251,9 +256,9 @@ export function ActionSandboxPanel({ onToast }: ActionSandboxPanelProps) {
               <article key={prop.id} className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div className="min-w-0 space-y-1">
-                    <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
                       <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-medium">
-                        {prop.kind === 'write_file' ? <FileCode2 className="w-3 h-3" /> : <Terminal className="w-3 h-3" />}
+                        {prop.kind === 'write_file' ? <FileCode2 className="w-3.5 h-3.5" /> : <Terminal className="w-3.5 h-3.5" />}
                         {prop.kind === 'write_file' ? '写入文件' : '沙箱命令'}
                       </span>
                       <span
@@ -263,7 +268,7 @@ export function ActionSandboxPanel({ onToast }: ActionSandboxPanelProps) {
                             : 'bg-amber-50 text-amber-800 border border-amber-200'
                         }`}
                       >
-                        {prop.safety === 'safe' ? <ShieldCheck className="w-3 h-3" /> : <ShieldAlert className="w-3 h-3" />}
+                        {prop.safety === 'safe' ? <ShieldCheck className="w-3.5 h-3.5" /> : <ShieldAlert className="w-3.5 h-3.5" />}
                         {prop.safety === 'safe' ? '安全检查通过' : '需重点核验'}
                       </span>
                       <span
@@ -278,14 +283,14 @@ export function ActionSandboxPanel({ onToast }: ActionSandboxPanelProps) {
                         }`}
                       >
                         {prop.status === 'pending_approval'
-                          ? '待人工批准'
+                          ? t('sandbox.pending')
                           : prop.status === 'executed'
-                            ? '已执行'
+                            ? t('sandbox.executed')
                             : prop.status === 'rejected'
-                              ? '已拒绝'
-                              : '执行失败'}
+                              ? t('sandbox.rejected')
+                              : t('sandbox.failed')}
                       </span>
-                      <span className="text-slate-400">发起：{prop.agentName}</span>
+                      <span className="text-slate-400">{t('sandbox.proposer')}: {prop.agentName}</span>
                     </div>
                     <h4 className="text-sm font-semibold text-slate-900">{prop.title}</h4>
                     {prop.rationale && <p className="text-xs text-slate-500">{prop.rationale}</p>}
@@ -301,7 +306,7 @@ export function ActionSandboxPanel({ onToast }: ActionSandboxPanelProps) {
                           className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg disabled:opacity-50"
                         >
                           <CheckCircle2 className="w-3.5 h-3.5" />
-                          {busyId === prop.id ? '执行中…' : '批准并执行'}
+                          {busyId === prop.id ? t('common.loading') : t('sandbox.approve')}
                         </button>
                         <button
                           type="button"
@@ -310,7 +315,7 @@ export function ActionSandboxPanel({ onToast }: ActionSandboxPanelProps) {
                           className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg"
                         >
                           <XCircle className="w-3.5 h-3.5" />
-                          拒绝
+                          {t('sandbox.reject')}
                         </button>
                       </>
                     )}

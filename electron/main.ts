@@ -88,6 +88,11 @@ let desktopConfig: DesktopConfig = { ...DEFAULT_CONFIG };
 
 function getIconPath(): string {
   const candidates = [
+    path.join(__dirname, 'icon.ico'),
+    path.join(app.getAppPath(), 'build', 'icon.ico'),
+    path.join(app.getAppPath(), 'public', 'favicon.ico'),
+    path.join(app.getAppPath(), 'dist', 'favicon.ico'),
+    path.join(__dirname, '..', 'build', 'icon.ico'),
     path.join(app.getAppPath(), 'public', 'pwa-512x512.png'),
     path.join(app.getAppPath(), 'dist', 'pwa-512x512.png'),
     path.join(__dirname, '..', 'public', 'pwa-512x512.png'),
@@ -164,9 +169,13 @@ function refreshTrayMenu(): void {
 }
 
 function createTray(): void {
-  const icon = nativeImage.createFromPath(getIconPath());
-  const resized = icon.isEmpty() ? icon : icon.resize({ width: 16, height: 16 });
-  tray = new Tray(resized);
+  const iconPath = getIconPath();
+  const icon = nativeImage.createFromPath(iconPath);
+  const trayIcon =
+    icon.isEmpty() || iconPath.toLowerCase().endsWith('.ico')
+      ? icon
+      : icon.resize({ width: 32, height: 32 });
+  tray = new Tray(trayIcon);
   tray.setToolTip('Lemon — 个人助手与多机协同工作台');
   tray.on('click', () => {
     if (mainWindow) {
@@ -207,6 +216,7 @@ async function startEmbeddedHost(): Promise<void> {
       machineName: desktopConfig.workerName,
       slots: desktopConfig.workerSlots,
       tags: desktopConfig.workerTags,
+      appVersion: app.getVersion(),
     });
   }
   refreshTrayMenu();
@@ -254,6 +264,7 @@ async function createMainWindow(): Promise<void> {
         machineName: desktopConfig.workerName,
         slots: desktopConfig.workerSlots,
         tags: desktopConfig.workerTags,
+        appVersion: app.getVersion(),
       });
     }
   } else {
@@ -296,6 +307,7 @@ function registerIpcHandlers(): void {
           machineName: desktopConfig.workerName,
           slots: desktopConfig.workerSlots,
           tags: desktopConfig.workerTags,
+          appVersion: app.getVersion(),
         });
       } else {
         await worker.stop();
@@ -324,6 +336,7 @@ function registerIpcHandlers(): void {
       machineName: desktopConfig.workerName,
       slots: desktopConfig.workerSlots,
       tags: desktopConfig.workerTags,
+      appVersion: app.getVersion(),
     });
     refreshTrayMenu();
     return status;

@@ -8,10 +8,12 @@ import {
   Cpu,
   KeyRound,
   Play,
+  Rocket,
   Sparkles,
   Users,
   X,
 } from 'lucide-react';
+import { useI18n } from '../i18n/I18nContext';
 import { COMPANY_BLUEPRINTS, ROLE_TEMPLATES } from '../config/roleTemplates';
 import {
   getModelArchetypeMeta,
@@ -52,6 +54,7 @@ export function StudioTourModal({
   onCreateAgent,
   onLaunchStudio,
 }: StudioTourModalProps) {
+  const { t } = useI18n();
   const [step, setStep] = useState(0);
   const [selectedBpId, setSelectedBpId] = useState(COMPANY_BLUEPRINTS[0].id);
   const [companyName, setCompanyName] = useState(profile.companyName || COMPANY_BLUEPRINTS[0].name);
@@ -74,6 +77,18 @@ export function StudioTourModal({
       setStatusMsg(null);
     }
   }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
 
   if (!open) return null;
 
@@ -167,7 +182,7 @@ export function StudioTourModal({
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="Lemon 互动动画上手引导"
+      aria-label={t('tour.title')}
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 backdrop-blur-xs p-3 sm:p-6"
       onClick={() => onClose(false)}
     >
@@ -182,24 +197,23 @@ export function StudioTourModal({
               <div className="relative">
                 <span className="absolute inset-0 rounded-xl bg-amber-300/60 lemon-pulse-ring" />
                 <img
-                  src="/pwa-192x192.png"
+                  src="/lemon-mark.svg"
                   alt="Lemon"
                   className="relative w-9 h-9 rounded-xl border border-amber-200 bg-white p-1"
-                  style={{ imageRendering: 'pixelated' }}
                 />
               </div>
               <div className="min-w-0">
                 <h2 className="text-sm sm:text-base font-bold text-slate-900 truncate">
-                  Lemon 互动动画向导 · 像 AI Studio 一样 1 分钟开公司
+                  {t('tour.title')} · 1 分钟组建你的 AI 团队
                 </h2>
                 <p className="text-[11px] text-slate-500">
-                  第 {step + 1} / {TOTAL_STEPS} 步 · 可随时跳过或点击顶栏「动画引导」重看
+                  {t('tour.stepCounter', { current: step + 1, total: TOTAL_STEPS })} · {t('common.tour')}
                 </p>
               </div>
             </div>
             <button
               type="button"
-              aria-label="关闭引导"
+              aria-label={t('common.close')}
               onClick={() => onClose(false)}
               className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg"
             >
@@ -248,10 +262,9 @@ export function StudioTourModal({
               <div className="relative">
                 <div className="absolute -inset-3 rounded-full bg-amber-200/40 lemon-pulse-ring" />
                 <img
-                  src="/pwa-192x192.png"
+                  src="/lemon-mark.svg"
                   alt="Lemon Mascot"
                   className="relative w-24 h-24 rounded-2xl border-2 border-amber-200 bg-amber-50 p-2 shadow-md lemon-float"
-                  style={{ imageRendering: 'pixelated' }}
                 />
               </div>
               <div className="space-y-1.5 max-w-lg">
@@ -460,7 +473,10 @@ export function StudioTourModal({
           {step === 4 && (
             <div className="space-y-4">
               <div className="text-center space-y-1">
-                <h3 className="text-lg font-bold text-slate-900">一切就绪！你的 AI 公司即将开工 🚀</h3>
+                <h3 className="inline-flex items-center justify-center gap-2 text-lg font-bold text-slate-900">
+                  <span>一切就绪！你的 AI 公司即将开工</span>
+                  <Rocket className="w-5 h-5 text-[#2563EB] shrink-0" />
+                </h3>
                 <p className="text-xs text-slate-500">
                   接下来在工作室里，你可以体验完整闭环：
                 </p>
@@ -500,7 +516,7 @@ export function StudioTourModal({
             className="inline-flex items-center gap-1 px-3.5 py-2 text-xs font-medium text-slate-600 hover:text-slate-900 rounded-lg"
           >
             {step > 0 && <ArrowLeft className="w-3.5 h-3.5" />}
-            {step === 0 ? '跳过引导' : '上一步'}
+            {step === 0 ? t('tour.skip') : t('tour.prev')}
           </button>
 
           <div className="flex items-center gap-2">
@@ -510,7 +526,7 @@ export function StudioTourModal({
                 onClick={() => setStep(1)}
                 className="inline-flex items-center gap-1.5 px-5 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg"
               >
-                开始开公司
+                {t('tour.start')}
                 <ArrowRight className="w-3.5 h-3.5" />
               </button>
             )}

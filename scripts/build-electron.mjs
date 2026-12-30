@@ -37,4 +37,10 @@ await build({
 });
 
 fs.copyFileSync(path.resolve('electron/worker.html'), path.join(outDir, 'worker.html'));
+if (fs.existsSync(path.resolve('build/icon.ico'))) {
+  fs.copyFileSync(path.resolve('build/icon.ico'), path.join(outDir, 'icon.ico'));
+}
+if (fs.existsSync(path.resolve('public/lemon-mark.svg'))) {
+  fs.copyFileSync(path.resolve('public/lemon-mark.svg'), path.join(outDir, 'lemon-mark.svg'));
+}
 console.log('Electron build complete -> dist-electron/');

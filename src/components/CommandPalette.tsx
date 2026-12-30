@@ -3,19 +3,24 @@ import {
   Brain,
   Building2,
   Calendar,
+  Coins,
   Cpu,
   FileText,
   FolderOpen,
   GitBranch,
+  Globe,
   MessageSquare,
   Search,
   Settings,
   ShieldAlert,
+  ShieldCheck,
   Sparkles,
   Users,
   X,
   Zap,
 } from 'lucide-react';
+import { useI18n } from '../i18n/I18nContext';
+import { LOCALE_LIST, LOCALE_META } from '../i18n/i18nLogic';
 import type { AgentConfig, LanMachine, Note, WorkspaceTab } from '../types';
 import type { AiBrainStatus } from '../lib/apiClient';
 import {
@@ -28,12 +33,13 @@ import {
 
 interface CommandItem {
   id: string;
-  group: '快捷指令' | '页面导航' | '智能体协作' | '最近笔记';
+  groupKey: 'quick' | 'nav' | 'agents' | 'notes';
   label: string;
   hint: string;
   keywords: string;
   icon: typeof MessageSquare;
   action: () => void;
+  keepOpen?: boolean;
 }
 
 interface CommandPaletteProps {
@@ -81,8 +87,10 @@ export function CommandPalette({
   onStartChatDraft,
   onOpenAgentSpace,
 }: CommandPaletteProps) {
+  const { locale, setLocale, t } = useI18n();
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
+  const [showLangPicker, setShowLangPicker] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
   const manifest = useMemo(() => getCapabilityManifest(), []);
@@ -98,94 +106,132 @@ export function CommandPalette({
     [realMachines]
   );
 
+  const groupLabels = useMemo(
+    () => ({
+      quick: t('palette.groups.quick'),
+      nav: t('palette.groups.nav'),
+      agents: t('palette.groups.agents'),
+      notes: t('palette.groups.notes'),
+    }),
+    [t]
+  );
+
   const items = useMemo<CommandItem[]>(() => {
     const list: CommandItem[] = [
       {
         id: 'act_council',
-        group: '快捷指令',
+        groupKey: 'quick',
         label: '召开 4 人优化圆桌',
-        hint: '在对话中直接输入 /圆桌 并发起多角色审辩',
-        keywords: '圆桌 council 辩论 讨论 多角色 全体',
+        hint: '/council · /圆桌',
+        keywords: '圆桌 council 辩论 讨论 多角色 全体 all',
         icon: Users,
         action: () => onStartChatDraft('/圆桌 '),
       },
       {
         id: 'act_cluster',
-        group: '快捷指令',
+        groupKey: 'quick',
         label: '一键派发局域网多机任务',
-        hint: '调用 KA主力机-RTX3090 等真机（带审批门禁）',
+        hint: '/cluster · /集群',
         keywords: '集群 派发 cluster dispatch 3090 算力',
         icon: Zap,
         action: () => onStartChatDraft('/集群 '),
       },
       {
+        id: 'act_sandbox',
+        groupKey: 'quick',
+        label: t('palette.openSandbox'),
+        hint: t('sandbox.subtitle'),
+        keywords: '沙箱 sandbox 审批 approval 写入 命令 干活',
+        icon: ShieldCheck,
+        action: () => onNavigate('collab'),
+      },
+      {
+        id: 'act_lang',
+        groupKey: 'quick',
+        label: `${t('palette.switchLang')}（${LOCALE_META[locale].autonym}）`,
+        hint: '简体中文 / 繁體 / EN / JA / KO / ES / FR / DE / PT',
+        keywords: '语言 language locale 切换 中文 english japanese korean spanish french german portuguese',
+        icon: Globe,
+        keepOpen: true,
+        action: () => setShowLangPicker((prev) => !prev),
+      },
+      {
         id: 'act_tour',
-        group: '快捷指令',
-        label: '重播互动动画向导',
-        hint: '5 步手把手教你开公司、1 Key 多开员工与 3D 群聊',
+        groupKey: 'quick',
+        label: t('settings.replayTour'),
+        hint: t('tour.title'),
         keywords: '向导 引导 教程 tour 新手 动画',
         icon: Sparkles,
         action: () => onOpenTour?.(),
       },
       {
         id: 'act_settings',
-        group: '快捷指令',
-        label: '打开设置中心',
-        hint: '配置 DeepSeek / Gemini 密钥、托盘与开机自启',
+        groupKey: 'quick',
+        label: t('settings.title'),
+        hint: t('settings.subtitle'),
         keywords: '设置 settings 密钥 key token 托盘',
         icon: Settings,
         action: onOpenSettings,
       },
       {
         id: 'nav_chat',
-        group: '页面导航',
-        label: '对话中枢',
-        hint: '流式对话 · @角色 · /圆桌 · /集群',
+        groupKey: 'nav',
+        label: t('nav.chat'),
+        hint: t('chat.composerPlaceholder'),
         keywords: '对话 聊天 chat lemon',
         icon: MessageSquare,
         action: () => onNavigate('chat'),
       },
       {
         id: 'nav_notes',
-        group: '页面导航',
-        label: '知识笔记',
-        hint: 'AI 摘要、结构化整理与行动项提取',
+        groupKey: 'nav',
+        label: t('nav.notes'),
+        hint: t('notes.ai.summarize'),
         keywords: '笔记 notes 知识 文档',
         icon: FileText,
         action: () => onNavigate('notes'),
       },
       {
         id: 'nav_schedule',
-        group: '页面导航',
-        label: '日程管理',
-        hint: '时间冲突检测与 AI 晨间排程建议',
+        groupKey: 'nav',
+        label: t('nav.schedule'),
+        hint: t('schedule.brief'),
         keywords: '日程 schedule 日历 计划',
         icon: Calendar,
         action: () => onNavigate('schedule'),
       },
       {
         id: 'nav_company',
-        group: '页面导航',
-        label: 'AI 公司与独立空间',
-        hint: '管理智能体团队、任务看板与专属记忆/技能',
+        groupKey: 'nav',
+        label: t('nav.company'),
+        hint: t('company.tabs.org'),
         keywords: '公司 company 团队 记忆 技能',
         icon: Building2,
         action: () => onNavigate('company'),
       },
       {
         id: 'nav_collab',
-        group: '页面导航',
-        label: '3D 结伴工坊与工作流',
-        hint: 'Three.js 可视化协作舞台与自动化流程',
-        keywords: '协作 3d 工坊 工作流 collab workflow',
+        groupKey: 'nav',
+        label: t('nav.collab'),
+        hint: `${t('collab.tabs.cowork')} · ${t('collab.tabs.workflows')} · ${t('collab.tabs.sandbox')}`,
+        keywords: '协作 3d 工坊 工作流 collab workflow 沙箱 sandbox',
         icon: GitBranch,
         action: () => onNavigate('collab'),
       },
       {
+        id: 'nav_explore',
+        groupKey: 'nav',
+        label: t('palette.openExplore'),
+        hint: t('explore.subtitle'),
+        keywords: '探索 接单 赚钱 雷达 广场 explore earn radar plaza',
+        icon: Coins,
+        action: () => onNavigate('explore'),
+      },
+      {
         id: 'nav_cluster',
-        group: '页面导航',
-        label: '局域网算力集群',
-        hint: '真机节点、版本对账回滚与审批队列',
+        groupKey: 'nav',
+        label: t('nav.cluster'),
+        hint: `${t('cluster.tabs.nodes')} · ${t('cluster.tabs.dispatch')}`,
         keywords: '集群 算力 电脑 手机 版本 回滚 cluster lan',
         icon: Cpu,
         action: () => onNavigate('cluster'),
@@ -195,18 +241,18 @@ export function CommandPalette({
     for (const ag of agents) {
       list.push({
         id: `ag_chat_${ag.id}`,
-        group: '智能体协作',
-        label: `私聊 @${ag.name}`,
-        hint: `${ag.role} · 注入专属记忆与技能`,
+        groupKey: 'agents',
+        label: `@${ag.name}`,
+        hint: `${ag.role} · ${t('studio.directChat')}`,
         keywords: `${ag.name} ${ag.role} ${ag.department} ${ag.skills.join(' ')} chat`,
         icon: Sparkles,
         action: () => onStartChatDraft(`@${ag.name} `),
       });
       list.push({
         id: `ag_space_${ag.id}`,
-        group: '智能体协作',
-        label: `打开 ${ag.name} 专属空间`,
-        hint: '查看记忆、技能与工作区文件',
+        groupKey: 'agents',
+        label: `${ag.name} · ${t('studio.openSpace')}`,
+        hint: `${t('company.memory')} · ${t('company.skills')}`,
         keywords: `${ag.name} ${ag.role} 空间 记忆 技能 space`,
         icon: FolderOpen,
         action: () => onOpenAgentSpace(ag.id),
@@ -216,9 +262,9 @@ export function CommandPalette({
     for (const n of notes.slice(0, 6)) {
       list.push({
         id: `note_${n.id}`,
-        group: '最近笔记',
+        groupKey: 'notes',
         label: n.title,
-        hint: `${n.folder} · 跳转知识笔记`,
+        hint: `${n.folder} · ${t('nav.notes')}`,
         keywords: `${n.title} ${n.folder} ${n.tags.join(' ')}`,
         icon: FileText,
         action: () => onNavigate('notes'),
@@ -226,24 +272,25 @@ export function CommandPalette({
     }
 
     return list;
-  }, [agents, notes, onNavigate, onOpenAgentSpace, onOpenSettings, onOpenTour, onStartChatDraft]);
+  }, [agents, locale, notes, onNavigate, onOpenAgentSpace, onOpenSettings, onOpenTour, onStartChatDraft, t]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return items.slice(0, 12);
+    if (!q) return items.slice(0, 14);
     return items.filter(
       (it) =>
         it.label.toLowerCase().includes(q) ||
         it.hint.toLowerCase().includes(q) ||
         it.keywords.toLowerCase().includes(q) ||
-        it.group.toLowerCase().includes(q)
+        groupLabels[it.groupKey].toLowerCase().includes(q)
     );
-  }, [items, query]);
+  }, [groupLabels, items, query]);
 
   useEffect(() => {
     if (open) {
       setQuery('');
       setActiveIndex(0);
+      setShowLangPicker(false);
       window.setTimeout(() => inputRef.current?.focus(), 20);
     }
   }, [open]);
@@ -270,8 +317,9 @@ export function CommandPalette({
         );
       } else if (e.key === 'Enter' && filtered[activeIndex]) {
         e.preventDefault();
-        filtered[activeIndex].action();
-        onClose();
+        const chosen = filtered[activeIndex];
+        chosen.action();
+        if (!chosen.keepOpen) onClose();
       }
     };
     window.addEventListener('keydown', onKey);
@@ -305,16 +353,15 @@ export function CommandPalette({
         className="w-full sm:max-w-2xl bg-white rounded-t-2xl sm:rounded-2xl shadow-2xl border border-slate-200 overflow-hidden max-h-[85vh] flex flex-col"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Live Honest Brain + 3-State Real Cluster Strip (Avocado B3) */}
-        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 bg-slate-900 text-white text-[11px]">
+        {/* Live Honest Brain + 3-State Real Cluster Strip */}
+        <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 bg-slate-900 text-white text-[11px]">
           <div className="flex items-center gap-2 min-w-0">
             <img
-              src="/pwa-192x192.png"
+              src="/lemon-mark.svg"
               alt="Lemon"
               className="w-5 h-5 rounded border border-amber-300/60 bg-amber-50 p-0.5 shrink-0"
-              style={{ imageRendering: 'pixelated' }}
             />
-            <span className="font-semibold tracking-tight">Lemon 能力面板</span>
+            <span className="font-semibold tracking-tight whitespace-nowrap">Lemon</span>
             <span className="px-1.5 py-0.5 rounded bg-white/15 font-mono text-[10px]">
               v{manifest.version}
             </span>
@@ -327,51 +374,51 @@ export function CommandPalette({
                 }`}
               />
               {!statusSyncOk
-                ? '重连中'
+                ? t('header.reconnecting')
                 : brainStatus?.ready
-                  ? `${brainStatus.activeProviderName}`
-                  : '未配密钥'}
+                  ? brainStatus.activeProviderName
+                  : t('header.brainMissing')}
             </span>
             <span className="text-white/30">|</span>
-            <span className="text-emerald-300">在线 {realOnline}</span>
+            <span className="text-emerald-300">{t('header.onlineCount', { count: realOnline })}</span>
             <span className={realOffline > 0 ? 'text-rose-300 font-semibold' : 'text-white/50'}>
-              离线 {realOffline}
+              {t('header.offlineCount', { count: realOffline })}
             </span>
             {pendingApprovalCount > 0 && (
               <span className="inline-flex items-center gap-0.5 text-amber-300 font-semibold">
                 <ShieldAlert className="w-3 h-3" />
-                待确认 {pendingApprovalCount}
+                {t('header.pendingApprovals', { count: pendingApprovalCount })}
               </span>
             )}
           </div>
         </div>
 
-        {/* Search Bar */}
-        <div className="flex items-center gap-3 px-4 py-3.5 border-b border-slate-200">
+        {/* Search Bar (single close cue: ESC on sm+, X on mobile) */}
+        <div className="shrink-0 flex items-center gap-3 px-4 py-3.5 border-b border-slate-200">
           <Search className="w-4 h-4 text-slate-400 shrink-0" />
           <input
             ref={inputRef}
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="搜索功能、@角色、记忆空间，或点击下方能力卡片..."
-            className="flex-1 bg-transparent text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none"
+            placeholder={t('palette.placeholder')}
+            className="flex-1 min-w-0 bg-transparent text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none"
           />
-          <kbd className="hidden sm:inline-flex items-center px-1.5 py-0.5 text-[10px] font-mono text-slate-500 bg-slate-100 border border-slate-200 rounded">
+          <kbd className="hidden sm:inline-flex items-center px-1.5 py-0.5 text-[10px] font-mono text-slate-500 bg-slate-100 border border-slate-200 rounded shrink-0">
             ESC
           </kbd>
           <button
             type="button"
-            aria-label="关闭能力面板"
+            aria-label={t('common.close')}
             onClick={onClose}
-            className="p-1 text-slate-400 hover:text-slate-700 rounded-md"
+            className="sm:hidden p-1.5 text-slate-400 hover:text-slate-700 rounded-md shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        {/* Unified Single-Source Quick Chips */}
-        <div className="flex items-center gap-2 px-4 py-2.5 bg-slate-50/80 border-b border-slate-100 overflow-x-auto">
+        {/* Unified Single-Source Quick Chips (hidden scrollbar) */}
+        <div className="shrink-0 flex items-center gap-2 px-4 py-2.5 bg-slate-50/80 border-b border-slate-100 overflow-x-auto no-scrollbar">
           {quickChips.map((chip) => (
             <button
               key={chip.id}
@@ -393,9 +440,43 @@ export function CommandPalette({
           ))}
         </div>
 
-        {/* Body */}
-        <div className="flex-1 overflow-y-auto">
-          {/* 4 Visual Capability Discovery Cards (visible when query is empty) */}
+        {/* Inline 9-Language Quick Picker when toggled */}
+        {showLangPicker && (
+          <div className="shrink-0 px-4 py-3 bg-blue-50/60 border-b border-blue-100 space-y-2">
+            <div className="flex items-center justify-between text-xs font-medium text-slate-700">
+              <span className="inline-flex items-center gap-1.5">
+                <Globe className="w-3.5 h-3.5 text-[#2563EB]" />
+                {t('settings.langLabel')}
+              </span>
+              <span className="text-[11px] text-slate-500">{t('settings.langHint')}</span>
+            </div>
+            <div className="grid grid-cols-3 gap-1.5">
+              {LOCALE_LIST.map((code) => {
+                const active = code === locale;
+                return (
+                  <button
+                    key={code}
+                    type="button"
+                    onClick={() => {
+                      setLocale(code);
+                      setShowLangPicker(false);
+                    }}
+                    className={`px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors truncate ${
+                      active
+                        ? 'bg-slate-900 text-white border-slate-900'
+                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    {LOCALE_META[code].autonym}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Single Scroll Container (no nested double scrollbars) */}
+        <div className="flex-1 min-h-0 overflow-y-auto">
           {!query.trim() && (
             <div className="p-3 border-b border-slate-100 grid grid-cols-2 gap-2">
               {capGroups.map((grp) => {
@@ -407,11 +488,11 @@ export function CommandPalette({
                     onClick={() => handleSelectGroupCard(grp.id)}
                     className={`p-3 rounded-xl border text-left transition-colors ${GROUP_CARD_STYLES[grp.id]}`}
                   >
-                    <div className="flex items-center gap-1.5 text-xs font-semibold">
+                    <div className="flex items-center gap-1.5 text-xs font-semibold min-w-0">
                       <Icon className="w-3.5 h-3.5 shrink-0" />
-                      <span>{grp.label}</span>
+                      <span className="truncate">{grp.label}</span>
                     </div>
-                    <p className="text-[11px] opacity-80 leading-snug mt-1 line-clamp-2">
+                    <p className="text-[11px] opacity-80 leading-snug mt-1 line-clamp-2 break-words">
                       {grp.description}
                     </p>
                   </button>
@@ -423,7 +504,7 @@ export function CommandPalette({
           <ul className="py-2">
             {filtered.length === 0 ? (
               <li className="px-5 py-8 text-center text-sm text-slate-500">
-                未找到匹配项，试试输入「圆桌」「集群」「版本」或角色名字。
+                {t('palette.noResults')}
               </li>
             ) : (
               filtered.map((item, idx) => {
@@ -436,7 +517,7 @@ export function CommandPalette({
                       onMouseEnter={() => setActiveIndex(idx)}
                       onClick={() => {
                         item.action();
-                        onClose();
+                        if (!item.keepOpen) onClose();
                       }}
                       className={`w-full flex items-center gap-3 px-4 py-2.5 text-left transition-colors ${
                         active ? 'bg-slate-100 text-slate-900' : 'text-slate-700 hover:bg-slate-50'
@@ -454,7 +535,7 @@ export function CommandPalette({
                         <p className="text-xs text-slate-500 truncate">{item.hint}</p>
                       </div>
                       <span className="hidden sm:inline-block text-[10px] font-medium text-slate-400 px-2 py-0.5 rounded bg-slate-100 shrink-0">
-                        {item.group}
+                        {groupLabels[item.groupKey]}
                       </span>
                     </button>
                   </li>
@@ -462,6 +543,9 @@ export function CommandPalette({
               })
             )}
           </ul>
+        </div>
+        <div className="shrink-0 px-4 py-2 bg-slate-50 border-t border-slate-100 text-[11px] text-slate-400 text-center">
+          {t('palette.hint')}
         </div>
       </div>
     </div>

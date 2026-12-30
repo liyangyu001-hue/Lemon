@@ -27,6 +27,7 @@ import {
   XCircle,
   Zap,
 } from 'lucide-react';
+import { useI18n } from '../i18n/I18nContext';
 import type {
   AgentConfig,
   AutopilotPolicy,
@@ -109,6 +110,11 @@ interface SubTaskDraft {
 }
 
 export function ClusterView({ agents, onSaveAsNote }: ClusterViewProps) {
+  const { t } = useI18n();
+  const isLanClient =
+    typeof window !== 'undefined' &&
+    window.location.hostname !== '127.0.0.1' &&
+    window.location.hostname !== 'localhost';
   const [subTab, setSubTab] = useState<'command' | 'autopilot' | 'nodes' | 'dispatch' | 'daemon'>('command');
   const [machines, setMachines] = useState<LanMachine[]>([]);
   const [jobs, setJobs] = useState<ClusterJob[]>([]);
@@ -749,18 +755,18 @@ export function ClusterView({ agents, onSaveAsNote }: ClusterViewProps) {
             </p>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-4 w-full lg:w-auto lg:inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg shrink-0">
+          <div className="inline-flex overflow-x-auto no-scrollbar max-w-full items-center gap-1 p-1 bg-slate-100 rounded-lg shrink-0">
             <button
               type="button"
               onClick={() => setSubTab('command')}
-              className={`inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+              className={`inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
                 subTab === 'command' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
               }`}
             >
               <Smartphone className="w-3.5 h-3.5 shrink-0" />
-              <span>手机指挥台</span>
+              <span>{t('cluster.tabs.command')}</span>
               {pendingApprovalJobs.length > 0 && (
-                <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-amber-500 text-white font-semibold">
+                <span className="px-1.5 py-0.2 rounded-full text-[11px] bg-amber-500 text-white font-semibold">
                   {pendingApprovalJobs.length}
                 </span>
               )}
@@ -768,32 +774,42 @@ export function ClusterView({ agents, onSaveAsNote }: ClusterViewProps) {
             <button
               type="button"
               onClick={() => setSubTab('autopilot')}
-              className={`inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+              className={`inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
                 subTab === 'autopilot' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
               }`}
             >
               <Clock className="w-3.5 h-3.5 shrink-0" />
-              <span>自治调度 ({autopilotRules.filter((r) => r.enabled).length})</span>
+              <span>{t('cluster.tabs.autopilot')} ({autopilotRules.filter((r) => r.enabled).length})</span>
             </button>
             <button
               type="button"
               onClick={() => setSubTab('nodes')}
-              className={`inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+              className={`inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
                 subTab === 'nodes' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
               }`}
             >
               <Monitor className="w-3.5 h-3.5 shrink-0" />
-              <span>节点 ({machines.length})</span>
+              <span>{t('cluster.tabs.nodes')} ({machines.length})</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSubTab('dispatch')}
+              className={`inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                subTab === 'dispatch' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Layers className="w-3.5 h-3.5 shrink-0" />
+              <span>{t('cluster.tabs.dispatch')}</span>
             </button>
             <button
               type="button"
               onClick={() => setSubTab('daemon')}
-              className={`inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+              className={`inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
                 subTab === 'daemon' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
               }`}
             >
               <Terminal className="w-3.5 h-3.5 shrink-0" />
-              <span>30秒接入</span>
+              <span>{t('cluster.tabs.daemon')}</span>
             </button>
           </div>
         </div>
@@ -801,11 +817,11 @@ export function ClusterView({ agents, onSaveAsNote }: ClusterViewProps) {
         {/* 4-column Cluster Capacity Strip */}
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 pt-4 border-t border-slate-100">
           <div className="p-3.5 rounded-lg bg-[#F8FAFC] border border-slate-100">
-            <p className="text-xs text-slate-500">在线电脑 / 真实接入</p>
+            <p className="text-xs text-slate-500">实机在线 · 演示节点</p>
             <p className="text-xl font-semibold text-slate-900 tabular-nums mt-1">
-              {capacity.onlineMachines}
+              {capacity.realConnectedMachines}
               <span className="text-xs font-normal text-slate-500 ml-1.5">
-                （实机 {capacity.realConnectedMachines}）
+                · 演示 {Math.max(0, capacity.onlineMachines - capacity.realConnectedMachines)}
               </span>
             </p>
           </div>
@@ -857,29 +873,46 @@ export function ClusterView({ agents, onSaveAsNote }: ClusterViewProps) {
           {/* TAB 0: MOBILE MULTI-PC COMMAND CENTER & APPROVAL GATE */}
           {subTab === 'command' && (
             <section className="space-y-4">
-              {/* Mobile LAN Access Bar */}
-              <div className="bg-gradient-to-r from-slate-900 to-slate-800 text-white rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="space-y-1 min-w-0">
-                  <div className="flex items-center gap-2 text-xs font-semibold text-amber-300">
-                    <Smartphone className="w-4 h-4" />
-                    手机连同一 Wi-Fi 打开下方地址，即可随时指挥多台电脑（支持添加到主屏幕 PWA）
-                  </div>
-                  <p className="font-mono text-sm sm:text-base font-bold truncate">
-                    {networkInfo?.primaryUrl || controlPlaneUrl}
-                  </p>
-                  <p className="text-[11px] text-slate-300">
-                    外网远程控制可搭配免费组网工具 Tailscale 使用相同端口直连；零公网暴露更安全。
-                  </p>
+              {/* Mobile LAN Access Bar — compact when already connected via LAN IP */}
+              {isLanClient ? (
+                <div className="px-3.5 py-2 rounded-xl bg-slate-900 text-slate-100 flex items-center justify-between gap-2 text-xs">
+                  <span className="inline-flex items-center gap-2 min-w-0 truncate">
+                    <Smartphone className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                    <span className="font-mono truncate">{networkInfo?.primaryUrl || controlPlaneUrl}</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopy('lan_url', networkInfo?.primaryUrl || controlPlaneUrl)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold bg-white text-slate-900 rounded-md shrink-0"
+                  >
+                    {copiedKey === 'lan_url' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                    {copiedKey === 'lan_url' ? t('common.copied') : t('common.copy')}
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => void handleCopy('lan_url', networkInfo?.primaryUrl || controlPlaneUrl)}
-                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-white text-slate-900 hover:bg-slate-100 rounded-lg shrink-0"
-                >
-                  {copiedKey === 'lan_url' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                  {copiedKey === 'lan_url' ? '已复制手机地址' : '复制手机访问地址'}
-                </button>
-              </div>
+              ) : (
+                <div className="bg-gradient-to-r from-slate-900 to-slate-800 text-white rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex items-center gap-2 text-xs font-semibold text-amber-300">
+                      <Smartphone className="w-4 h-4 shrink-0" />
+                      手机连同一 Wi-Fi 打开下方地址，即可随时指挥多台电脑（支持添加到主屏幕 PWA）
+                    </div>
+                    <p className="font-mono text-sm sm:text-base font-bold truncate">
+                      {networkInfo?.primaryUrl || controlPlaneUrl}
+                    </p>
+                    <p className="text-[11px] text-slate-300 hidden sm:block">
+                      外网远程控制可搭配免费组网工具 Tailscale 使用相同端口直连；零公网暴露更安全。
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopy('lan_url', networkInfo?.primaryUrl || controlPlaneUrl)}
+                    className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-white text-slate-900 hover:bg-slate-100 rounded-lg shrink-0"
+                  >
+                    {copiedKey === 'lan_url' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                    {copiedKey === 'lan_url' ? t('common.copied') : t('common.copy')}
+                  </button>
+                </div>
+              )}
 
               {/* Approval Gate Queue */}
               {pendingApprovalJobs.length > 0 && (
@@ -1070,8 +1103,8 @@ export function ClusterView({ agents, onSaveAsNote }: ClusterViewProps) {
                           : 'bg-slate-100 text-slate-600 border-slate-200'
                       }`}
                     >
-                      {onlyRealMachines ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
-                      {onlyRealMachines ? '仅看真实电脑' : '显示含演示'}
+                      {onlyRealMachines ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+                      {onlyRealMachines ? t('cluster.onlyReal') : '显示含演示'}
                     </button>
                     {simulatedMachines.length > 0 && (
                       <button
@@ -1080,8 +1113,8 @@ export function ClusterView({ agents, onSaveAsNote }: ClusterViewProps) {
                         onClick={() => void handleClearSimulatedMachines()}
                         className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-full transition-colors disabled:opacity-50"
                       >
-                        <Trash2 className="w-3 h-3" />
-                        {clearingDemo ? '清除中…' : `清除演示节点 (${simulatedMachines.length})`}
+                        <Trash2 className="w-3.5 h-3.5" />
+                        {clearingDemo ? t('common.loading') : `${t('cluster.clearDemo')} (${simulatedMachines.length})`}
                       </button>
                     )}
                   </div>

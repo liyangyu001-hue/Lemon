@@ -21,9 +21,11 @@ export function generateGoWorkerScript(params: {
   machineName: string;
   slots: number;
   tags: string[];
+  appVersion?: string;
 }): string {
   const safeUrl = sanitizeLiteral(params.controlPlaneUrl);
   const safeName = sanitizeLiteral(params.machineName) || 'LAN-Go-Node';
+  const safeVersion = sanitizeLiteral(params.appVersion || '') || '1.5.0';
   const safeSlots = Math.max(1, Math.min(16, Math.floor(params.slots || 2)));
   const tagsLiteral = params.tags
     .map((t) => sanitizeLiteral(t))
@@ -54,6 +56,7 @@ import (
 const (
 \tcontrolPlane = "${safeUrl}"
 \tmachineName  = "${safeName}"
+\tappVersion   = "${safeVersion}"
 \tslotCount    = ${safeSlots}
 )
 
@@ -74,7 +77,7 @@ type SubTask struct {
 func authHeaders(req *http.Request, token string) {
 \treq.Header.Set("Content-Type", "application/json")
 \treq.Header.Set("Authorization", "Bearer "+token)
-\treq.Header.Set("User-Agent", "Lemon-LAN-Worker-Go/1.0")
+\treq.Header.Set("User-Agent", "Lemon-LAN-Worker-Go/"+appVersion)
 }
 
 func postJSON(path, token string, payload any, out any) error {
@@ -144,8 +147,9 @@ func main() {
 \t\t"os":        runtime.GOOS,
 \t\t"cpuCores":  runtime.NumCPU(),
 \t\t"ramGb":     16,
-\t\t"slotCount": slotCount,
-\t\t"tags":      defaultTags,
+\t\t"slotCount":  slotCount,
+\t\t"tags":       defaultTags,
+\t\t"appVersion": appVersion,
 \t}, &regResp)
 \tif err != nil {
 \t\tfmt.Fprintf(os.Stderr, "节点注册失败: %v\\n", err)
@@ -187,9 +191,10 @@ func main() {
 \tgo func() {
 \t\tfor range time.Tick(8 * time.Second) {
 \t\t\t_ = postJSON("/api/cluster/worker/heartbeat", token, map[string]any{
-\t\t\t\t"machineId": regResp.MachineID,
-\t\t\t\t"cpuLoad":   15,
-\t\t\t\t"ramLoad":   35,
+\t\t\t\t"machineId":  regResp.MachineID,
+\t\t\t\t"cpuLoad":    15,
+\t\t\t\t"ramLoad":    35,
+\t\t\t\t"appVersion": appVersion,
 \t\t\t}, nil)
 \t\t}
 \t}()
@@ -230,9 +235,11 @@ export function generateNodeWorkerScript(params: {
   machineName: string;
   slots: number;
   tags: string[];
+  appVersion?: string;
 }): string {
   const safeUrl = sanitizeLiteral(params.controlPlaneUrl);
   const safeName = sanitizeLiteral(params.machineName) || 'LAN-Node-Worker';
+  const safeVersion = sanitizeLiteral(params.appVersion || '') || '1.5.0';
   const safeSlots = Math.max(1, Math.min(16, Math.floor(params.slots || 2)));
   const cleanTags = params.tags.map((t) => sanitizeLiteral(t)).filter(Boolean);
   const tagsLiteral = JSON.stringify(cleanTags.length > 0 ? cleanTags : ['node', 'cpu', 'lan']);
@@ -251,6 +258,7 @@ const execFileAsync = promisify(execFile);
 
 const CONTROL_PLANE = '${safeUrl}'.replace(/\\/$/, '');
 const MACHINE_NAME = '${safeName}';
+const APP_VERSION = '${safeVersion}';
 const SLOT_COUNT = ${safeSlots};
 const TAGS = ${tagsLiteral};
 const TOKEN = (process.env.LEMON_CLUSTER_TOKEN || '').trim();
@@ -293,7 +301,7 @@ async function postJson(endpoint, payload) {
     headers: {
       'Content-Type': 'application/json',
       Authorization: \`Bearer \${TOKEN}\`,
-      'User-Agent': 'Lemon-LAN-Worker-Node/2.0',
+      'User-Agent': \`Lemon-LAN-Worker-Node/\${APP_VERSION}\`,
     },
     body: JSON.stringify(payload),
   });
@@ -413,6 +421,7 @@ const reg = await postJson('/api/cluster/worker/register', {
   vramGb: initGpu.vramGb,
   slotCount: SLOT_COUNT,
   tags: mergedTags,
+  appVersion: APP_VERSION,
 });
 
 console.log(\`[Lemon Worker] 已上线: \${MACHINE_NAME} (ID=\${reg.machineId}, GPU=\${initGpu.gpuName || 'CPU'}, 分化个体=\${reg.slotIds.length})\`);
@@ -446,16 +455,41 @@ for (const slotId of reg.slotIds) {
   })();
 }
 
+let prevCpuTimes = null;
+function sampleCpuLoadPct() {
+  const cpus = os.cpus();
+  let idle = 0;
+  let total = 0;
+  for (const cpu of cpus) {
+    const t = cpu.times;
+    idle += t.idle;
+    total += t.user + t.nice + t.sys + t.idle + t.irq;
+  }
+  if (!prevCpuTimes || total <= prevCpuTimes.total) {
+    prevCpuTimes = { idle, total };
+    return process.platform === 'win32'
+      ? 0
+      : Math.min(95, Math.max(0, Math.round((os.loadavg()[0] / Math.max(1, cpus.length)) * 100)));
+  }
+  const dIdle = idle - prevCpuTimes.idle;
+  const dTotal = total - prevCpuTimes.total;
+  prevCpuTimes = { idle, total };
+  return dTotal <= 0 ? 0 : Math.max(0, Math.min(100, Math.round(((dTotal - dIdle) / dTotal) * 100)));
+}
+sampleCpuLoadPct();
+
 setInterval(async () => {
   const memPct = Math.round(((os.totalmem() - os.freemem()) / os.totalmem()) * 100);
+  const sampledCpu = sampleCpuLoadPct();
   const gpu = await probeNvidiaGpu();
   const cpuPct = gpu.gpuUtilPct > 0
-    ? Math.max(Math.min(95, Math.round((os.loadavg()[0] / Math.max(1, os.cpus().length)) * 100)), Math.round(gpu.gpuUtilPct * 0.6))
-    : Math.min(95, Math.round((os.loadavg()[0] / Math.max(1, os.cpus().length)) * 100));
+    ? Math.max(sampledCpu, Math.round(gpu.gpuUtilPct * 0.6))
+    : sampledCpu;
   postJson('/api/cluster/worker/heartbeat', {
     machineId: reg.machineId,
     cpuLoad: cpuPct,
     ramLoad: memPct,
+    appVersion: APP_VERSION,
   }).catch(() => {});
 }, 8000);
 `;

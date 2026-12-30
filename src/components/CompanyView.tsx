@@ -3,6 +3,8 @@ import {
   BookmarkPlus,
   Building2,
   Check,
+  ChevronDown,
+  ChevronUp,
   Copy,
   Cpu,
   Edit3,
@@ -14,6 +16,7 @@ import {
   Trash2,
   UserPlus,
 } from 'lucide-react';
+import { useI18n } from '../i18n/I18nContext';
 import { AgentAvatar } from './AgentAvatar';
 import { AgentSpacePanel } from './AgentSpacePanel';
 import { MarkdownView } from './MarkdownView';
@@ -114,7 +117,10 @@ export function CompanyView({
   focusedAgentId,
   onConsumeFocus,
 }: CompanyViewProps) {
+  const { t } = useI18n();
   const [subTab, setSubTab] = useState<'org' | 'tasks' | 'spaces'>(initialSubTab || 'org');
+  const [showTemplates, setShowTemplates] = useState(false);
+  const [expandedCustomizeIds, setExpandedCustomizeIds] = useState<Record<string, boolean>>({});
   const [spaceAgentId, setSpaceAgentId] = useState<string>(focusedAgentId || agents[0]?.id || '');
 
   useEffect(() => {
@@ -529,72 +535,8 @@ export function CompanyView({
             </div>
           </div>
 
-          {/* Inline Personality / 3D Model / Thinking / Shared Engine Controls */}
+          {/* Inline Controls: keep Provider + Status inline, collapse 4 appearance/personality selects */}
           <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">
-            <select
-              aria-label={`调整 ${agent.name} 性格预设`}
-              value={agent.personality || resolveAgentPersonality(agent, depth)}
-              onChange={(e) => {
-                const nextP = e.target.value as AgentPersonality;
-                void onUpdateAgent(agent.id, { personality: nextP });
-                flashToast(`${agent.name} 性格已切换为「${getPersonalityMeta(nextP).label}」`);
-              }}
-              className="min-h-[32px] px-2 py-1 text-[11px] bg-[#F8FAFC] border border-slate-200 rounded-lg text-slate-700"
-            >
-              {AGENT_PERSONALITIES.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.emoji} {p.label}（{p.badge}）
-                </option>
-              ))}
-            </select>
-
-            <select
-              aria-label={`调整 ${agent.name} 像素水果品种`}
-              value={agent.fruitSpecies || resolveFruitSpecies(agent, depth)}
-              onChange={(e) => {
-                const nextFruit = e.target.value as FruitSpecies;
-                void onUpdateAgent(agent.id, { fruitSpecies: nextFruit });
-                flashToast(`${agent.name} 已切换为 ${FRUIT_SPECIES_META[nextFruit].emoji} ${FRUIT_SPECIES_META[nextFruit].label}`);
-              }}
-              className="min-h-[32px] px-2 py-1 text-[11px] bg-amber-50 border border-amber-200 rounded-lg text-amber-900"
-            >
-              {FRUIT_SPECIES_ORDER.map((fid) => (
-                <option key={fid} value={fid}>
-                  {FRUIT_SPECIES_META[fid].emoji} {FRUIT_SPECIES_META[fid].label}
-                </option>
-              ))}
-            </select>
-
-            <select
-              aria-label={`调整 ${agent.name} 3D 角色模型`}
-              value={agent.modelArchetype || resolveAgentArchetype(agent, depth)}
-              onChange={(e) => {
-                void onUpdateAgent(agent.id, { modelArchetype: e.target.value as AgentModelArchetype });
-              }}
-              className="min-h-[32px] px-2 py-1 text-[11px] bg-[#F8FAFC] border border-slate-200 rounded-lg text-slate-700"
-            >
-              {AGENT_MODEL_ARCHETYPES.map((m) => (
-                <option key={m.id} value={m.id}>
-                  模型：{m.label}
-                </option>
-              ))}
-            </select>
-
-            <select
-              aria-label={`调整 ${agent.name} 思考方式`}
-              value={agent.thinkingStyle || resolveAgentThinkingStyle(agent, depth)}
-              onChange={(e) => {
-                void onUpdateAgent(agent.id, { thinkingStyle: e.target.value as AgentThinkingStyle });
-              }}
-              className="min-h-[32px] px-2 py-1 text-[11px] bg-[#F8FAFC] border border-slate-200 rounded-lg text-slate-700"
-            >
-              {AGENT_THINKING_STYLES.map((t) => (
-                <option key={t.id} value={t.id}>
-                  思考：{t.label}
-                </option>
-              ))}
-            </select>
-
             {hiveProviders.length > 0 && (
               <select
                 aria-label={`为 ${agent.name} 绑定蜂巢模型通道`}
@@ -605,11 +547,11 @@ export function CompanyView({
                   updateHiveBinding(agent.id, pid, pObj?.defaultModel);
                   void onUpdateAgent(agent.id, { providerId: pid, modelId: pObj?.defaultModel });
                 }}
-                className="min-h-[32px] px-2 py-1 text-[11px] bg-[#EFF6FF] border border-[#BFDBFE] rounded-lg text-[#1D4ED8] font-medium"
+                className="min-h-[32px] max-w-[220px] truncate px-2 py-1 text-[11px] bg-[#EFF6FF] border border-[#BFDBFE] rounded-lg text-[#1D4ED8] font-medium"
               >
                 {hiveProviders.map((p) => (
                   <option key={p.id} value={p.id}>
-                    {p.vendor} · {p.defaultModel}{p.configured ? ' (已就绪)' : ' (待配Key)'}
+                    {p.vendor} · {p.defaultModel}{p.configured ? ' ✓' : ''}
                   </option>
                 ))}
               </select>
@@ -623,11 +565,96 @@ export function CompanyView({
               }
               className="min-h-[32px] px-2 py-1 text-[11px] bg-[#F8FAFC] border border-slate-200 rounded-lg text-slate-700"
             >
-              <option value="active">在岗运行</option>
-              <option value="idle">待命</option>
-              <option value="paused">已暂停</option>
+              <option value="active">{t('company.status.active')}</option>
+              <option value="idle">{t('company.status.idle')}</option>
+              <option value="paused">{t('company.status.paused')}</option>
             </select>
+
+            <button
+              type="button"
+              onClick={() =>
+                setExpandedCustomizeIds((prev) => ({ ...prev, [agent.id]: !prev[agent.id] }))
+              }
+              className="inline-flex items-center gap-1 min-h-[32px] px-2.5 py-1 text-[11px] font-medium text-slate-600 bg-slate-100 hover:bg-slate-200 rounded-lg whitespace-nowrap"
+            >
+              {expandedCustomizeIds[agent.id] ? (
+                <ChevronUp className="w-3.5 h-3.5" />
+              ) : (
+                <ChevronDown className="w-3.5 h-3.5" />
+              )}
+              {expandedCustomizeIds[agent.id]
+                ? t('company.hideCustomize')
+                : t('company.customizeAgent')}
+            </button>
           </div>
+
+          {expandedCustomizeIds[agent.id] && (
+            <div className="flex flex-wrap items-center gap-2 pt-2">
+              <select
+                aria-label={`调整 ${agent.name} 性格预设`}
+                value={agent.personality || resolveAgentPersonality(agent, depth)}
+                onChange={(e) => {
+                  const nextP = e.target.value as AgentPersonality;
+                  void onUpdateAgent(agent.id, { personality: nextP });
+                  flashToast(`${agent.name} 性格已切换为「${getPersonalityMeta(nextP).label}」`);
+                }}
+                className="min-h-[32px] px-2 py-1 text-[11px] bg-[#F8FAFC] border border-slate-200 rounded-lg text-slate-700"
+              >
+                {AGENT_PERSONALITIES.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.emoji} {p.label}（{p.badge}）
+                  </option>
+                ))}
+              </select>
+
+              <select
+                aria-label={`调整 ${agent.name} 像素水果品种`}
+                value={agent.fruitSpecies || resolveFruitSpecies(agent, depth)}
+                onChange={(e) => {
+                  const nextFruit = e.target.value as FruitSpecies;
+                  void onUpdateAgent(agent.id, { fruitSpecies: nextFruit });
+                  flashToast(`${agent.name} 已切换为 ${FRUIT_SPECIES_META[nextFruit].emoji} ${FRUIT_SPECIES_META[nextFruit].label}`);
+                }}
+                className="min-h-[32px] px-2 py-1 text-[11px] bg-amber-50 border border-amber-200 rounded-lg text-amber-900"
+              >
+                {FRUIT_SPECIES_ORDER.map((fid) => (
+                  <option key={fid} value={fid}>
+                    {FRUIT_SPECIES_META[fid].emoji} {FRUIT_SPECIES_META[fid].label}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                aria-label={`调整 ${agent.name} 3D 角色模型`}
+                value={agent.modelArchetype || resolveAgentArchetype(agent, depth)}
+                onChange={(e) => {
+                  void onUpdateAgent(agent.id, { modelArchetype: e.target.value as AgentModelArchetype });
+                }}
+                className="min-h-[32px] px-2 py-1 text-[11px] bg-[#F8FAFC] border border-slate-200 rounded-lg text-slate-700"
+              >
+                {AGENT_MODEL_ARCHETYPES.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    模型：{m.label}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                aria-label={`调整 ${agent.name} 思考方式`}
+                value={agent.thinkingStyle || resolveAgentThinkingStyle(agent, depth)}
+                onChange={(e) => {
+                  void onUpdateAgent(agent.id, { thinkingStyle: e.target.value as AgentThinkingStyle });
+                }}
+                className="min-h-[32px] px-2 py-1 text-[11px] bg-[#F8FAFC] border border-slate-200 rounded-lg text-slate-700"
+              >
+                {AGENT_THINKING_STYLES.map((st) => (
+                  <option key={st.id} value={st.id}>
+                    思考：{st.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
         </div>
 
         {node.reports.length > 0 && (
@@ -718,33 +745,33 @@ export function CompanyView({
           )}
 
           {/* Sub-view Switcher */}
-          <div className="grid grid-cols-3 w-full sm:w-auto sm:inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg self-start shrink-0">
+          <div className="inline-flex overflow-x-auto no-scrollbar max-w-full items-center gap-1 p-1 bg-slate-100 rounded-lg self-start shrink-0">
             <button
               type="button"
               onClick={() => setSubTab('org')}
-              className={`inline-flex items-center justify-center px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+              className={`inline-flex items-center justify-center px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
                 subTab === 'org' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              组织架构
+              {t('company.tabs.org')}
             </button>
             <button
               type="button"
               onClick={() => setSubTab('spaces')}
-              className={`inline-flex items-center justify-center px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+              className={`inline-flex items-center justify-center px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
                 subTab === 'spaces' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              专属空间
+              {t('company.tabs.spaces')}
             </button>
             <button
               type="button"
               onClick={() => setSubTab('tasks')}
-              className={`inline-flex items-center justify-center px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+              className={`inline-flex items-center justify-center px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
                 subTab === 'tasks' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              任务执行（{tasks.length}）
+              {t('company.tabs.tasks')} ({tasks.length})
             </button>
           </div>
         </div>
@@ -781,63 +808,65 @@ export function CompanyView({
       {/* Sub-tab 1: Org Chart & AI Model Hive */}
       {subTab === 'org' && (
         <section className="space-y-4">
-          {/* AI Model Hive Aggregator Strip (Zero API key inputs in browser UI) */}
+          {/* Compact 1-Line Provider Status Strip */}
           {hiveProviders.length > 0 && (
-            <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <Cpu className="w-4 h-4 text-[#2563EB]" />
-                  <h3 className="text-sm font-semibold text-slate-900">
-                    蜂巢多模型聚合池（AI Model Hive）
-                  </h3>
-                </div>
-                <span className="text-[11px] text-slate-500">
-                  每位水果员工可独立绑定不同厂商模型；各通道密钥仅配置在服务端 Secrets 环境变量，绝不暴露于前端。
+            <div className="bg-white border border-slate-200 rounded-xl px-4 py-2.5 flex items-center justify-between gap-3 overflow-x-auto no-scrollbar">
+              <div className="flex items-center gap-2 shrink-0">
+                <Cpu className="w-3.5 h-3.5 text-[#2563EB] shrink-0" />
+                <span className="text-xs font-semibold text-slate-900 whitespace-nowrap">
+                  {t('company.providerStrip')}
                 </span>
               </div>
-              <div className="grid grid-cols-2 md:grid-cols-5 gap-2.5">
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
                 {hiveProviders.map((p) => (
-                  <div
+                  <span
                     key={p.id}
-                    className={`p-2.5 rounded-lg border text-xs space-y-1 ${
+                    title={`${p.defaultModel} (${p.envVar})`}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium whitespace-nowrap shrink-0 border ${
                       p.configured
-                        ? 'bg-emerald-50/60 border-emerald-200'
-                        : 'bg-[#F8FAFC] border-slate-200'
+                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                        : 'bg-slate-50 text-slate-400 border-slate-200'
                     }`}
                   >
-                    <div className="flex items-center justify-between gap-1">
-                      <span className="font-semibold text-slate-900 truncate">{p.vendor}</span>
-                      <span
-                        className={`text-[10px] font-medium ${
-                          p.configured ? 'text-emerald-700' : 'text-slate-400'
-                        }`}
-                      >
-                        {p.configured ? '已就绪' : '待配 Secrets'}
-                      </span>
-                    </div>
-                    <p className="text-[11px] font-mono text-slate-600 truncate">{p.defaultModel}</p>
-                    <p className="text-[10px] font-mono text-slate-400 truncate">{p.envVar}</p>
-                  </div>
+                    <span
+                      className={`w-1.5 h-1.5 rounded-full ${
+                        p.configured ? 'bg-emerald-500' : 'bg-slate-300'
+                      }`}
+                    />
+                    {p.vendor}
+                  </span>
                 ))}
               </div>
             </div>
           )}
 
-          <div className="flex items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h3 className="text-sm font-semibold text-slate-900">公司汇报树与岗位配置</h3>
+              <h3 className="text-sm font-semibold text-slate-900">{t('company.tabs.org')}</h3>
               <p className="text-xs text-slate-500 mt-0.5">
-                参考 Paperclip 组织治理模式：明确汇报层级、蜂巢模型绑定与独立岗位提示词。
+                {configuredProviders.length > 0
+                  ? `${configuredProviders.map((p) => p.vendor).join(' / ')} · ${agents.length} ${t('company.kpi.agents')}`
+                  : t('header.brainMissing')}
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => setShowAgentForm((v) => !v)}
-              className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 text-xs font-medium text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-lg transition-colors whitespace-nowrap shrink-0"
-            >
-              <UserPlus className="w-3.5 h-3.5" />
-              招募新智能体
-            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setShowTemplates((v) => !v)}
+                className="inline-flex items-center gap-1.5 min-h-[38px] px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap"
+              >
+                <KeyRound className="w-3.5 h-3.5 text-[#2563EB]" />
+                + {t('company.templateHire')}
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowAgentForm((v) => !v)}
+                className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-1.5 text-xs font-medium text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-lg transition-colors whitespace-nowrap"
+              >
+                <UserPlus className="w-3.5 h-3.5" />
+                {t('company.addAgent')}
+              </button>
+            </div>
           </div>
 
           {showAgentForm && (
@@ -1117,46 +1146,54 @@ export function CompanyView({
             </form>
           )}
 
-          {/* Shared API Key Pool Banner + 1-Click Role Template Gallery */}
-          <div className="bg-gradient-to-r from-blue-50 via-white to-amber-50/70 border border-blue-200 rounded-xl p-4 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-xs">
-                <KeyRound className="w-4 h-4 text-[#2563EB] shrink-0" />
-                <span className="font-semibold text-slate-900">1 个 API Key 共享池 · 无限多开自定义角色</span>
-                <span className="px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 font-medium">
-                  {configuredProviders.length > 0
-                    ? `${configuredProviders.map((p) => p.vendor).join(' / ')} 已就绪 · 正驱动 ${agents.length} 位员工`
-                    : '请在设置中心填入任意 1 个 Key'}
-                </span>
+          {/* Collapsible 1-Click Role Template Gallery */}
+          {showTemplates && (
+            <div className="bg-gradient-to-r from-blue-50 via-white to-amber-50/70 border border-blue-200 rounded-xl p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs">
+                  <KeyRound className="w-4 h-4 text-[#2563EB] shrink-0" />
+                  <span className="font-semibold text-slate-900">{t('company.templateHire')}</span>
+                  <span className="px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 font-medium">
+                    {configuredProviders.length > 0
+                      ? `${configuredProviders.map((p) => p.vendor).join(' / ')}`
+                      : t('header.brainMissing')}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowTemplates(false)}
+                  className="text-xs text-slate-500 hover:text-slate-900"
+                >
+                  {t('common.close')}
+                </button>
               </div>
-              <span className="text-[11px] text-slate-500">点击任意模板秒招入职，或点角色卡「克隆多开」</span>
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
+                {ROLE_TEMPLATES.map((tpl) => {
+                  const pMeta = getPersonalityMeta(tpl.personality);
+                  const mMeta = getModelArchetypeMeta(tpl.modelArchetype);
+                  return (
+                    <button
+                      key={tpl.id}
+                      type="button"
+                      onClick={() => void handleHireFromTemplate(tpl)}
+                      className="p-2.5 rounded-lg bg-white border border-slate-200 hover:border-[#2563EB] text-left transition-all"
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-xs font-semibold text-slate-900 truncate">
+                          {pMeta.emoji} {tpl.name}
+                        </span>
+                        <span className="text-[11px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 shrink-0">
+                          +
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-600 truncate mt-0.5">{tpl.role} · {mMeta.label}</p>
+                      <p className="text-[11px] text-slate-400 truncate mt-0.5">{tpl.tagline}</p>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
-              {ROLE_TEMPLATES.map((tpl) => {
-                const pMeta = getPersonalityMeta(tpl.personality);
-                const mMeta = getModelArchetypeMeta(tpl.modelArchetype);
-                return (
-                  <button
-                    key={tpl.id}
-                    type="button"
-                    onClick={() => void handleHireFromTemplate(tpl)}
-                    className="p-2.5 rounded-lg bg-white border border-slate-200 hover:border-[#2563EB] text-left transition-all"
-                  >
-                    <div className="flex items-center justify-between gap-1">
-                      <span className="text-xs font-semibold text-slate-900 truncate">
-                        {pMeta.emoji} {tpl.name}
-                      </span>
-                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 shrink-0">
-                        + 招
-                      </span>
-                    </div>
-                    <p className="text-[11px] text-slate-600 truncate mt-0.5">{tpl.role} · {mMeta.label}</p>
-                    <p className="text-[10px] text-slate-400 truncate mt-0.5">{tpl.tagline}</p>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
+          )}
 
           <div className="space-y-3">{orgTree.map((node) => renderOrgNode(node, 0))}</div>
         </section>

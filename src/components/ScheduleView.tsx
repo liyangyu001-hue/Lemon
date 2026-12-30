@@ -8,6 +8,7 @@ import {
   Sparkles,
   Trash2,
 } from 'lucide-react';
+import { useI18n } from '../i18n/I18nContext';
 import { MarkdownView } from './MarkdownView';
 import { runScheduleAssist } from '../lib/apiClient';
 import { getOffsetDateIso, getTodayIso } from '../lib/seedData';
@@ -27,13 +28,6 @@ interface ScheduleViewProps {
   onDeleteEvent: (id: string) => Promise<void>;
 }
 
-const WEEKDAYS = ['日', '一', '二', '三', '四', '五', '六'];
-const PRIORITY_LABEL: Record<PriorityLevel, string> = {
-  high: '高优先级',
-  medium: '中优先级',
-  low: '低优先级',
-};
-
 export function ScheduleView({
   events,
   agents,
@@ -42,6 +36,7 @@ export function ScheduleView({
   onToggleEvent,
   onDeleteEvent,
 }: ScheduleViewProps) {
+  const { t, formatDate } = useI18n();
   const [selectedDate, setSelectedDate] = useState(getTodayIso());
   const [showCreateForm, setShowCreateForm] = useState(false);
 
@@ -64,12 +59,12 @@ export function ScheduleView({
       const d = new Date(`${iso}T00:00:00`);
       return {
         iso,
-        weekday: WEEKDAYS[d.getDay()],
+        weekday: formatDate(d, { weekday: 'short' }),
         dayNum: d.getDate(),
         isToday: iso === getTodayIso(),
       };
     });
-  }, []);
+  }, [formatDate]);
 
   const dayEvents = useMemo(
     () => sortEventsChronologically(events.filter((e) => e.date === selectedDate)),
@@ -138,9 +133,9 @@ export function ScheduleView({
       <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
-            <h2 className="text-lg font-semibold text-slate-900">日程管理与时间轴</h2>
+            <h2 className="text-lg font-semibold text-slate-900">{t('nav.schedule')}</h2>
             <p className="text-xs text-slate-500 tabular-nums mt-0.5">
-              {selectedDate} · 共 {dayEvents.length} 项日程 · 已完成 {completedCount} 项
+              {formatDate(`${selectedDate}T00:00:00`, { year: 'numeric', month: 'short', day: 'numeric', weekday: 'short' })} · {dayEvents.length} · {t('schedule.completed')} {completedCount}
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -151,7 +146,7 @@ export function ScheduleView({
               className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap disabled:opacity-50"
             >
               <Sparkles className="w-3.5 h-3.5 text-[#2563EB]" />
-              {aiLoading ? '巡检中...' : 'Lemon 日程巡检'}
+              {aiLoading ? t('common.loading') : t('schedule.brief')}
             </button>
             <button
               type="button"
@@ -159,13 +154,13 @@ export function ScheduleView({
               className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 text-xs font-medium text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-lg transition-colors whitespace-nowrap"
             >
               <Plus className="w-3.5 h-3.5" />
-              新建日程
+              {t('schedule.newEvent')}
             </button>
           </div>
         </div>
 
-        {/* Horizontal Date Strip */}
-        <div className="flex items-center gap-2 overflow-x-auto pb-1">
+        {/* Balanced 7-Day Date Strip */}
+        <div className="grid grid-cols-7 gap-2 overflow-x-auto no-scrollbar pb-1">
           {dateStrip.map((item) => {
             const active = item.iso === selectedDate;
             const count = events.filter((e) => e.date === item.iso).length;
@@ -174,19 +169,19 @@ export function ScheduleView({
                 key={item.iso}
                 type="button"
                 onClick={() => setSelectedDate(item.iso)}
-                className={`min-w-[68px] min-h-[60px] px-3 py-2 rounded-xl border text-center transition-colors shrink-0 ${
+                className={`min-w-[60px] min-h-[64px] px-2 py-2 rounded-xl border text-center transition-colors ${
                   active
                     ? 'bg-slate-900 text-white border-slate-900'
                     : 'bg-[#F8FAFC] text-slate-700 border-slate-200 hover:bg-slate-100'
                 }`}
               >
-                <div className={`text-[11px] ${active ? 'text-slate-300' : 'text-slate-500'}`}>
-                  周{item.weekday}
-                  {item.isToday ? ' · 今' : ''}
+                <div className={`text-[11px] truncate ${active ? 'text-slate-300' : 'text-slate-500'}`}>
+                  {item.weekday}
+                  {item.isToday ? ` · ${t('schedule.today')}` : ''}
                 </div>
                 <div className="text-base font-semibold tabular-nums mt-0.5">{item.dayNum}</div>
-                <div className={`text-[10px] tabular-nums ${active ? 'text-slate-300' : 'text-slate-400'}`}>
-                  {count} 项
+                <div className={`text-[11px] tabular-nums ${active ? 'text-slate-300' : 'text-slate-400'}`}>
+                  {count}
                 </div>
               </button>
             );
@@ -442,7 +437,7 @@ export function ScheduleView({
                             : 'text-slate-500'
                         }
                       >
-                        {PRIORITY_LABEL[evt.priority]}
+                        {t(`schedule.priority.${evt.priority}`)}
                       </span>
                       {linkedAgent && (
                         <>

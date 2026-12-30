@@ -113,6 +113,7 @@ export async function sendMuseChat(params: {
   message: string;
   history: Array<{ role: 'user' | 'assistant'; content: string }>;
   context: WorkspaceContextPayload;
+  locale?: string;
   targetAgentId?: string;
   targetAgent?: {
     name?: string;
@@ -144,6 +145,7 @@ export async function streamMuseChat(
     message: string;
     history: Array<{ role: 'user' | 'assistant'; content: string }>;
     context: WorkspaceContextPayload;
+    locale?: string;
     targetAgentId?: string;
     targetAgent?: {
       name?: string;
@@ -356,6 +358,7 @@ export async function streamCoworkGroupChat(
     topic: string;
     mode: CoworkMode;
     prompt: string;
+    locale?: string;
     agents: CoworkAgentPayload[];
     previousMessages: Array<{ senderName: string; senderRole: string; content: string }>;
   },

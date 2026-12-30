@@ -10,6 +10,9 @@ import {
   ClipboardPlus,
   FileText,
   HelpCircle,
+  MoreHorizontal,
+  PanelRightClose,
+  PanelRightOpen,
   Search,
   Send,
   Sparkles,
@@ -17,6 +20,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { useI18n } from '../i18n/I18nContext';
 import { AgentAvatar } from './AgentAvatar';
 import { MarkdownView } from './MarkdownView';
 import { getTodayIso } from '../lib/seedData';
@@ -24,11 +28,9 @@ import {
   buildWorkspaceContextPayload,
   createAgentMemory,
   distillAgentSkill,
-  fetchAiStatus,
   quickDispatchCluster,
   streamCoworkGroupChat,
   streamMuseChat,
-  type AiBrainStatus,
 } from '../lib/apiClient';
 import { getOnboardingSteps, getQuickComposerChips } from '../utils/capabilitiesLogic';
 import { parseChatCommand } from '../utils/chatCommandLogic';
@@ -56,7 +58,7 @@ interface ChatHubViewProps {
   agents: AgentConfig[];
   tasks: CompanyTask[];
   chatMessages: ChatMessage[];
-  onAppendMessage: (msg: Omit<ChatMessage, 'id' | 'timestamp'>) => void;
+  onAppendMessage: (msg: Omit<ChatMessage, 'id' | 'timestamp'>) => ChatMessage | void;
   onSaveAsNote: (draft: Omit<Note, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>) => Promise<Note>;
   onCreateTask: (draft: Omit<CompanyTask, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>) => Promise<CompanyTask>;
   onToggleEvent: (id: string, completed: boolean) => Promise<void>;
@@ -65,11 +67,30 @@ interface ChatHubViewProps {
   onConsumeDraft?: () => void;
 }
 
-const QUICK_PROMPTS = [
-  '帮我梳理今天的日程安排与高优重点',
-  '/圆桌 评估本周产品迭代与优先级',
-  '/集群 检查局域网电脑状态与负载',
-];
+const SENDERS_STORAGE_KEY = 'lemon_chat_senders_v1';
+const RIGHT_RAIL_STORAGE_KEY = 'lemon_chat_right_rail_open';
+
+type MessageSenderMeta = { agentId: string; name: string; role: string };
+
+function loadStoredSenders(): Record<string, MessageSenderMeta> {
+  try {
+    const raw = window.localStorage.getItem(SENDERS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, MessageSenderMeta>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveStoredSenders(map: Record<string, MessageSenderMeta>) {
+  try {
+    const entries = Object.entries(map).slice(-80);
+    window.localStorage.setItem(SENDERS_STORAGE_KEY, JSON.stringify(Object.fromEntries(entries)));
+  } catch {
+    // ignore storage errors
+  }
+}
 
 export function ChatHubView({
   profile,
@@ -86,6 +107,7 @@ export function ChatHubView({
   pendingDraft,
   onConsumeDraft,
 }: ChatHubViewProps) {
+  const { locale, t } = useI18n();
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
   const [streamingText, setStreamingText] = useState('');
@@ -95,15 +117,23 @@ export function ChatHubView({
     avatarUrl?: string;
     provider?: string;
   } | null>(null);
-  const [brainStatus, setBrainStatus] = useState<AiBrainStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [savedMemoryKeys, setSavedMemoryKeys] = useState<Record<string, boolean>>({});
   const [distilledSkillKeys, setDistilledSkillKeys] = useState<Record<string, boolean>>({});
-  const [messageSenders, setMessageSenders] = useState<
-    Record<string, { agentId: string; name: string; role: string }>
-  >({});
+  const [messageSenders, setMessageSenders] = useState<Record<string, MessageSenderMeta>>(() =>
+    loadStoredSenders()
+  );
+  const [openMenuMsgId, setOpenMenuMsgId] = useState<string | null>(null);
+  const [rightRailOpen, setRightRailOpen] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem(RIGHT_RAIL_STORAGE_KEY) !== '0';
+    } catch {
+      return true;
+    }
+  });
   const [showOnboarding, setShowOnboarding] = useState<boolean>(() => {
+    if (chatMessages.length > 0) return false;
     try {
       return window.localStorage.getItem('lemon_onboarding_v1_dismissed') !== '1';
     } catch {
@@ -112,6 +142,18 @@ export function ChatHubView({
   });
   const onboardingSteps = getOnboardingSteps();
   const quickChips = getQuickComposerChips(agents);
+
+  const toggleRightRail = () => {
+    setRightRailOpen((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(RIGHT_RAIL_STORAGE_KEY, next ? '1' : '0');
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
 
   const dismissOnboarding = () => {
     setShowOnboarding(false);
@@ -127,10 +169,37 @@ export function ChatHubView({
   const [quickNoteError, setQuickNoteError] = useState<string | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
+  const streamingTextRef = useRef<string>('');
+  const lastMsgIdRef = useRef<string | null>(chatMessages[chatMessages.length - 1]?.id ?? null);
   const inputRef = useRef<HTMLInputElement>(null);
   const scrollBoxRef = useRef<HTMLDivElement>(null);
   const streamEndRef = useRef<HTMLDivElement>(null);
   const mountedSnapRef = useRef(false);
+
+  const updateStreamingText = (next: string | ((prev: string) => string)) => {
+    if (typeof next === 'function') {
+      setStreamingText((prev) => {
+        const val = next(prev);
+        streamingTextRef.current = val;
+        return val;
+      });
+    } else {
+      streamingTextRef.current = next;
+      setStreamingText(next);
+    }
+  };
+
+  const recordSenderForMessage = (msgId: string | undefined, agent: AgentConfig) => {
+    if (!msgId) return;
+    setMessageSenders((prev) => {
+      const next = {
+        ...prev,
+        [msgId]: { agentId: agent.id, name: agent.name, role: agent.role },
+      };
+      saveStoredSenders(next);
+      return next;
+    });
+  };
 
   // Discord-style bounded scroll, windowing & search state
   const [visibleCount, setVisibleCount] = useState(30);
@@ -158,16 +227,11 @@ export function ChatHubView({
   };
 
   useEffect(() => {
-    let active = true;
-    fetchAiStatus()
-      .then((s) => {
-        if (active) setBrainStatus(s);
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, []);
+    if (!openMenuMsgId) return;
+    const onDocClick = () => setOpenMenuMsgId(null);
+    window.addEventListener('click', onDocClick);
+    return () => window.removeEventListener('click', onDocClick);
+  }, [openMenuMsgId]);
 
   useEffect(() => {
     if (pendingDraft) {
@@ -177,22 +241,26 @@ export function ChatHubView({
     }
   }, [onConsumeDraft, pendingDraft]);
 
-  // Snap straight to the newest message when opening/returning to chat (zero scrolling needed!)
+  // Snap straight to the newest message; only increment unreadCount ONCE per finished message (fixes #7 P2-13)
   useEffect(() => {
     const el = scrollBoxRef.current;
     if (!el) return;
+    const newestId = chatMessages[chatMessages.length - 1]?.id ?? null;
     if (!mountedSnapRef.current) {
       mountedSnapRef.current = true;
+      lastMsgIdRef.current = newestId;
       el.scrollTop = el.scrollHeight;
       return;
     }
+    const hasNewMessage = newestId !== null && newestId !== lastMsgIdRef.current;
+    lastMsgIdRef.current = newestId;
     if (nearBottom) {
       el.scrollTop = el.scrollHeight;
-    } else if (chatMessages.length > 0) {
+    } else if (hasNewMessage) {
       setUnreadCount((c) => c + 1);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [chatMessages.length, streamingText]);
+  }, [chatMessages, streamingText]);
 
   const showToast = (msg: string) => {
     setFeedback(msg);
@@ -216,10 +284,10 @@ export function ChatHubView({
     onAppendMessage({ role: 'user', content: text });
     window.requestAnimationFrame(() => scrollToLatest('auto'));
     setLoading(true);
-    setStreamingText('');
+    updateStreamingText('');
 
     try {
-      // 1. /圆桌 or @全体 — Real-time streaming multi-agent debate directly in chat
+      // 1. /圆桌 or /council or @全体 or @all — Real-time streaming multi-agent debate directly in chat
       if (parsed.kind === 'council') {
         const councilAgents = agents.slice(0, 4);
         const controller = new AbortController();
@@ -230,7 +298,7 @@ export function ChatHubView({
           agentName: 'Lemon 4 人圆桌',
           agentRole: `正在围绕「${parsed.topic}」实时轮流发言...`,
         });
-        setStreamingText(sections.join('\n\n'));
+        updateStreamingText(sections.join('\n\n'));
         let finalSummary = '';
 
         await streamCoworkGroupChat(
@@ -238,6 +306,7 @@ export function ChatHubView({
             topic: parsed.topic,
             mode: 'debate',
             prompt: parsed.prompt,
+            locale,
             agents: councilAgents.map((a) => ({
               id: a.id,
               name: a.name,
@@ -264,7 +333,7 @@ export function ChatHubView({
               if (seenTurnIds.has(tKey)) return;
               seenTurnIds.add(tKey);
               sections.push(`### ${evt.turn.senderName}（${evt.turn.senderRole}）\n${evt.turn.content}`);
-              setStreamingText(sections.join('\n\n'));
+              updateStreamingText(sections.join('\n\n'));
             } else if (evt.type === 'synth_start') {
               setStreamingMeta({
                 agentName: 'Lemon 汇总结论',
@@ -351,6 +420,7 @@ export function ChatHubView({
           message: promptToSend,
           history: chatMessages.map((m) => ({ role: m.role, content: m.content })),
           context,
+          locale,
           targetAgentId: targetAgent?.id,
           targetAgent: targetAgent
             ? {
@@ -358,6 +428,12 @@ export function ChatHubView({
                 role: targetAgent.role,
                 department: targetAgent.department,
                 systemPrompt: targetAgent.systemPrompt,
+                personality: targetAgent.personality,
+                personalityNote: targetAgent.personalityNote,
+                thinkingStyle: targetAgent.thinkingStyle,
+                providerId: targetAgent.providerId,
+                modelId: targetAgent.modelId,
+                temperature: targetAgent.temperature,
               }
             : undefined,
         },
@@ -367,36 +443,36 @@ export function ChatHubView({
               prev ? { ...prev, provider: evt.provider } : prev
             );
           } else if (evt.type === 'delta' && evt.text) {
-            setStreamingText((prev) => prev + evt.text);
+            updateStreamingText((prev) => prev + evt.text);
           }
         },
         controller.signal
       );
 
       if (streamResult.fullText.trim()) {
-        onAppendMessage({ role: 'assistant', content: streamResult.fullText });
-        if (targetAgent) {
-          setMessageSenders((prev) => ({
-            ...prev,
-            [streamResult.fullText.slice(0, 48)]: {
-              agentId: targetAgent.id,
-              name: targetAgent.name,
-              role: targetAgent.role,
-            },
-          }));
+        const created = onAppendMessage({ role: 'assistant', content: streamResult.fullText });
+        if (targetAgent && created && created.id) {
+          recordSenderForMessage(created.id, targetAgent);
         }
       }
     } catch (err) {
       if (err instanceof Error && err.name === 'AbortError') {
-        if (streamingText.trim()) {
-          onAppendMessage({ role: 'assistant', content: `${streamingText}\n\n*（已手动停止生成）*` });
+        const partial = streamingTextRef.current.trim();
+        if (partial) {
+          const created = onAppendMessage({
+            role: 'assistant',
+            content: `${partial}\n\n*（${t('chat.stopped')}）*`,
+          });
+          if (parsed.kind === 'direct_agent' && created && created.id) {
+            recordSenderForMessage(created.id, parsed.agent);
+          }
         }
       } else {
         setError(err instanceof Error ? err.message : '对话请求失败，请稍后再试。');
       }
     } finally {
       abortRef.current = null;
-      setStreamingText('');
+      updateStreamingText('');
       setStreamingMeta(null);
       setLoading(false);
     }
@@ -425,7 +501,7 @@ export function ChatHubView({
   };
 
   const handleRememberToAgent = async (msgId: string, content: string) => {
-    const senderMeta = messageSenders[content.slice(0, 48)];
+    const senderMeta = messageSenders[msgId];
     const targetId = senderMeta?.agentId || agents[0]?.id || 'agent_chief';
     const targetName = senderMeta?.name || agents[0]?.name || 'Lemon';
     const clean = content
@@ -449,7 +525,7 @@ export function ChatHubView({
   };
 
   const handleDistillSkill = async (msgId: string, content: string) => {
-    const senderMeta = messageSenders[content.slice(0, 48)];
+    const senderMeta = messageSenders[msgId];
     const targetId = senderMeta?.agentId || agents[0]?.id || 'agent_chief';
     const targetName = senderMeta?.name || agents[0]?.name || 'Lemon';
     try {
@@ -511,48 +587,27 @@ export function ChatHubView({
   return (
     <div className="flex flex-col xl:flex-row gap-5 xl:h-[calc(100dvh-7.5rem)] xl:min-h-[420px]">
       {/* Main Conversational Canvas (Discord-style viewport-locked shell) */}
-      <section className="relative flex-1 min-w-0 h-[calc(100dvh-9.5rem)] lg:h-[calc(100dvh-7.5rem)] min-h-[380px] xl:h-full flex flex-col bg-white border border-slate-200 rounded-xl overflow-hidden">
-        <div className="shrink-0 flex items-center justify-between gap-4 px-5 py-3.5 border-b border-slate-200">
-          <div className="flex items-center gap-3 min-w-0">
+      <section className="relative flex-1 min-w-0 h-[calc(100dvh-8.75rem)] lg:h-[calc(100dvh-7.5rem)] min-h-[380px] xl:h-full flex flex-col bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <div className="shrink-0 flex items-center justify-between gap-3 px-4 sm:px-5 py-3 border-b border-slate-200">
+          <div className="flex items-center gap-2.5 min-w-0">
             <img
-              src="/pwa-192x192.png"
+              src="/lemon-mark.svg"
               alt="Lemon"
-              className="w-10 h-10 rounded-xl border border-amber-200 bg-amber-50/70 p-1 shrink-0"
-              style={{ imageRendering: 'pixelated' }}
+              className="w-9 h-9 rounded-xl border border-amber-200 bg-amber-50/70 p-1 shrink-0"
             />
             <div className="min-w-0">
-              <div className="flex items-center gap-2 flex-wrap">
-                <h2 className="text-base font-semibold text-slate-900 truncate">
-                  Lemon · 对话即操作系统
-                </h2>
-                {brainStatus && (
-                  <span
-                    className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium rounded-full ${
-                      brainStatus.ready
-                        ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                        : 'bg-amber-50 text-amber-700 border border-amber-200'
-                    }`}
-                  >
-                    <span
-                      className={`w-1.5 h-1.5 rounded-full ${
-                        brainStatus.ready ? 'bg-emerald-500' : 'bg-amber-500'
-                      }`}
-                    />
-                    {brainStatus.ready
-                      ? `${brainStatus.activeProviderName} · ${brainStatus.activeModel}`
-                      : '未配置密钥'}
-                  </span>
-                )}
-              </div>
-              <p className="text-xs text-slate-500 truncate mt-0.5">
-                支持 @角色直达专属记忆 · /圆桌 4 人审辩 · /集群 派发真机（{notes.length} 笔记 · {todayEvents.length} 今日日程）
+              <h2 className="text-sm sm:text-base font-semibold text-slate-900 truncate">
+                {t('nav.chat')}
+              </h2>
+              <p className="text-[11px] text-slate-500 truncate mt-0.5">
+                {notes.length} {t('nav.notes')} · {todayEvents.length} {t('chat.rightRail.schedule')}
               </p>
             </div>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
-              aria-label="搜索聊天记录"
+              aria-label={t('chat.search')}
               onClick={() => {
                 setShowSearch((prev) => !prev);
                 if (showSearch) setSearchQuery('');
@@ -564,7 +619,7 @@ export function ChatHubView({
               }`}
             >
               <Search className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">搜记录</span>
+              <span className="hidden sm:inline">{t('chat.search')}</span>
             </button>
             <button
               type="button"
@@ -572,28 +627,41 @@ export function ChatHubView({
               className="hidden sm:inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-200 rounded-lg transition-colors whitespace-nowrap"
             >
               <HelpCircle className="w-3.5 h-3.5" />
-              30 秒上手
+              {t('chat.onboarding')}
             </button>
             <button
               type="button"
               onClick={() => onNavigate('collab')}
               className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
             >
-              3D 工坊
+              {t('chat.openStudio')}
               <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              aria-label={rightRailOpen ? t('chat.rightRail.collapse') : t('chat.rightRail.expand')}
+              title={rightRailOpen ? t('chat.rightRail.collapse') : t('chat.rightRail.expand')}
+              onClick={toggleRightRail}
+              className="hidden xl:inline-flex items-center justify-center p-1.5 text-slate-600 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-lg transition-colors shrink-0"
+            >
+              {rightRailOpen ? (
+                <PanelRightClose className="w-4 h-4" />
+              ) : (
+                <PanelRightOpen className="w-4 h-4" />
+              )}
             </button>
           </div>
         </div>
 
         {/* Inline Discord-style message search bar */}
         {showSearch && (
-          <div className="shrink-0 px-5 py-2.5 bg-[#F8FAFC] border-b border-slate-200 flex items-center gap-2">
+          <div className="shrink-0 px-4 sm:px-5 py-2.5 bg-[#F8FAFC] border-b border-slate-200 flex items-center gap-2">
             <Search className="w-3.5 h-3.5 text-slate-400 shrink-0" />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="输入关键词快速定位历史消息（无需一直往上翻）..."
+              placeholder={t('chat.searchPlaceholder')}
               autoFocus
               className="flex-1 bg-transparent text-xs text-slate-800 focus:outline-none"
             />
@@ -655,29 +723,26 @@ export function ChatHubView({
               </button>
             </div>
           )}
-          {/* First-Run 30-Second Aha! Hero Cards (3 core fruits: Lemon / Peach / Blueberry) */}
+          {/* First-Run 30-Second Aha! Cards (horizontal strip on mobile so composer stays visible!) */}
           {showOnboarding && (
-            <div className="rounded-xl border border-amber-200 bg-gradient-to-br from-amber-50/90 via-white to-blue-50/50 p-4 space-y-3">
-              <div className="flex items-start justify-between gap-3">
+            <div className="rounded-xl border border-amber-200 bg-gradient-to-br from-amber-50/90 via-white to-blue-50/50 p-3 sm:p-4 space-y-2.5">
+              <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0">
                   <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-900">
-                    <Sparkles className="w-3.5 h-3.5" />
-                    今天想让水果战队帮你干啥？（30 秒速启）
-                  </p>
-                  <p className="text-[11px] text-slate-600 mt-0.5">
-                    精选 3 位核心水果，点一下直接出结果；更多水果与性格在「AI 公司」随时克隆多开。
+                    <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">{t('chat.onboarding')}</span>
                   </p>
                 </div>
                 <button
                   type="button"
-                  aria-label="收起新手引导"
+                  aria-label={t('common.close')}
                   onClick={dismissOnboarding}
                   className="p-1 text-slate-400 hover:text-slate-700 rounded-md shrink-0"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <div className="flex gap-2 overflow-x-auto no-scrollbar pb-0.5 sm:grid sm:grid-cols-3 sm:overflow-visible">
                 {[
                   {
                     id: 'fruit_lemon',
@@ -692,15 +757,15 @@ export function ChatHubView({
                     emoji: '🍑',
                     title: '水蜜桃产品',
                     badge: '拆解 PRD',
-                    desc: '把一个模糊灵感直接拆成 1 页需求文档与验收清单',
+                    desc: '把模糊灵感拆成 1 页需求文档与验收清单',
                     prompt: '@Peach 帮我把「一人公司 AI 助手」拆成 1 页可落地的首版 PRD 与验收清单',
                   },
                   {
                     id: 'fruit_blueberry',
                     emoji: '🫐',
                     title: '蓝莓圆桌会',
-                    badge: '4 人流式审辩',
-                    desc: '一键召集 4 只水果从商业/产品/架构/运营实时开辩',
+                    badge: '4 人审辩',
+                    desc: '召集 4 位成员从商业/产品/架构/运营实时开辩',
                     prompt: '/圆桌 评估本周产品迭代、技术风险与局域网多机分工',
                   },
                 ].map((card) => (
@@ -713,18 +778,18 @@ export function ChatHubView({
                       showToast(`已唤醒「${card.title}」，正在实时输出…`);
                       void handleSend(card.prompt);
                     }}
-                    className="p-3 rounded-xl bg-white border border-slate-200 hover:border-amber-300 hover:shadow-xs text-left transition-all disabled:opacity-50"
+                    className="w-[220px] sm:w-auto shrink-0 p-2.5 sm:p-3 rounded-xl bg-white border border-slate-200 hover:border-amber-300 hover:shadow-xs text-left transition-all disabled:opacity-50"
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-900">
+                      <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-900 whitespace-nowrap">
                         <span className="text-base leading-none">{card.emoji}</span>
-                        {card.title}
+                        <span>{card.title}</span>
                       </span>
-                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 shrink-0">
+                      <span className="hidden sm:inline-block text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 shrink-0 whitespace-nowrap">
                         {card.badge}
                       </span>
                     </div>
-                    <p className="text-[11px] text-slate-500 mt-1.5 leading-snug">
+                    <p className="text-[11px] text-slate-500 mt-1 leading-snug line-clamp-2">
                       {card.desc}
                     </p>
                   </button>
@@ -734,9 +799,10 @@ export function ChatHubView({
           )}
 
           {visibleMessages.map((msg, idx) => {
-            const sender = msg.role === 'assistant' ? messageSenders[msg.content.slice(0, 48)] : undefined;
+            const sender = msg.role === 'assistant' ? messageSenders[msg.id] : undefined;
             const agentObj = sender ? agents.find((a) => a.id === sender.agentId) : undefined;
             const remembered = Boolean(savedMemoryKeys[msg.id]);
+            const menuOpen = openMenuMsgId === msg.id;
             const dateLabel = formatChatDateDivider(msg.timestamp, today);
             const prevDateLabel =
               idx > 0 ? formatChatDateDivider(visibleMessages[idx - 1].timestamp, today) : '';
@@ -761,10 +827,9 @@ export function ChatHubView({
                     <AgentAvatar src={agentObj.avatar} name={agentObj.name} size="sm" />
                   ) : (
                     <img
-                      src="/pwa-192x192.png"
+                      src="/lemon-mark.svg"
                       alt="Lemon"
                       className="w-8 h-8 rounded-lg border border-amber-200 bg-amber-50 p-0.5 shrink-0"
-                      style={{ imageRendering: 'pixelated' }}
                     />
                   ))}
                 <div
@@ -793,7 +858,7 @@ export function ChatHubView({
                           className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:text-slate-900 hover:bg-slate-200/70 rounded-md transition-colors whitespace-nowrap"
                         >
                           <BookmarkPlus className="w-3.5 h-3.5" />
-                          存为笔记
+                          {t('chat.saveNote')}
                         </button>
                         <button
                           type="button"
@@ -806,29 +871,51 @@ export function ChatHubView({
                           }`}
                         >
                           <Brain className="w-3.5 h-3.5" />
-                          {remembered ? '已记住' : '记住到专属记忆'}
+                          {remembered ? '✓' : t('chat.remember')}
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleTurnReplyToTask(msg.content)}
-                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:text-slate-900 hover:bg-slate-200/70 rounded-md transition-colors whitespace-nowrap"
-                        >
-                          <ClipboardPlus className="w-3.5 h-3.5" />
-                          派发任务
-                        </button>
-                        <button
-                          type="button"
-                          disabled={Boolean(distilledSkillKeys[msg.id])}
-                          onClick={() => void handleDistillSkill(msg.id, msg.content)}
-                          className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
-                            distilledSkillKeys[msg.id]
-                              ? 'text-blue-700 bg-blue-50'
-                              : 'text-blue-700 hover:bg-blue-50/80'
-                          }`}
-                        >
-                          <Sparkles className="w-3.5 h-3.5" />
-                          {distilledSkillKeys[msg.id] ? '已沉淀技能' : '提炼为技能'}
-                        </button>
+                        <div className="relative" onClick={(e) => e.stopPropagation()}>
+                          <button
+                            type="button"
+                            aria-label={t('chat.moreActions')}
+                            aria-expanded={menuOpen}
+                            onClick={() => setOpenMenuMsgId((prev) => (prev === msg.id ? null : msg.id))}
+                            className="inline-flex items-center justify-center p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-200/70 rounded-md transition-colors"
+                          >
+                            <MoreHorizontal className="w-4 h-4" />
+                          </button>
+                          {menuOpen && (
+                            <div
+                              role="menu"
+                              className="absolute left-0 bottom-full mb-1.5 z-30 min-w-[148px] bg-white border border-slate-200 rounded-xl shadow-lg p-1 space-y-0.5"
+                            >
+                              <button
+                                type="button"
+                                role="menuitem"
+                                onClick={() => {
+                                  setOpenMenuMsgId(null);
+                                  void handleTurnReplyToTask(msg.content);
+                                }}
+                                className="w-full flex items-center gap-2 px-2.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 rounded-lg whitespace-nowrap"
+                              >
+                                <ClipboardPlus className="w-3.5 h-3.5 shrink-0" />
+                                <span>{t('chat.createTask')}</span>
+                              </button>
+                              <button
+                                type="button"
+                                role="menuitem"
+                                disabled={Boolean(distilledSkillKeys[msg.id])}
+                                onClick={() => {
+                                  setOpenMenuMsgId(null);
+                                  void handleDistillSkill(msg.id, msg.content);
+                                }}
+                                className="w-full flex items-center gap-2 px-2.5 py-2 text-xs font-medium text-blue-700 hover:bg-blue-50 rounded-lg whitespace-nowrap disabled:opacity-50"
+                              >
+                                <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                                <span>{t('chat.distillSkill')}</span>
+                              </button>
+                            </div>
+                          )}
+                        </div>
                       </div>
                     </>
                   )}
@@ -850,10 +937,9 @@ export function ChatHubView({
                 <AgentAvatar src={streamingMeta.avatarUrl} name={streamingMeta.agentName} size="sm" />
               ) : (
                 <img
-                  src="/pwa-192x192.png"
+                  src="/lemon-mark.svg"
                   alt="Lemon"
                   className="w-8 h-8 rounded-lg border border-amber-200 bg-amber-50 p-0.5 shrink-0 animate-pulse"
-                  style={{ imageRendering: 'pixelated' }}
                 />
               )}
               <div className="max-w-2xl px-4 py-3 rounded-xl bg-[#F8FAFC] border border-blue-200 text-slate-800">
@@ -893,14 +979,14 @@ export function ChatHubView({
               className="pointer-events-auto absolute bottom-3 left-1/2 -translate-x-1/2 z-20 inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-slate-900/92 hover:bg-slate-800 backdrop-blur-md rounded-full shadow-md border border-slate-700/60 transition-all"
             >
               <ArrowDown className="w-3.5 h-3.5" />
-              {unreadCount > 0 ? `有 ${unreadCount} 条新消息 · 跳回最新` : '正在看历史 · 跳回最新'}
+              {unreadCount > 0 ? t('chat.unreadMessages', { count: unreadCount }) : t('chat.jumpBottom')}
             </button>
           </div>
         )}
 
-        {/* Unified Single-Source Command Chips + Prompt Starters + Composer (permanently pinned) */}
-        <div className="shrink-0 z-10 border-t border-slate-200 p-4 space-y-2.5 bg-white">
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+        {/* Unified Single-Source Command Chips + Composer (no duplicate QUICK_PROMPTS, hidden scrollbar) */}
+        <div className="shrink-0 z-10 border-t border-slate-200 p-3 sm:p-4 space-y-2 bg-white">
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
             {quickChips.map((chip) => (
               <button
                 key={chip.id}
@@ -917,22 +1003,11 @@ export function ChatHubView({
                 {chip.label}
               </button>
             ))}
-            {QUICK_PROMPTS.map((q) => (
-              <button
-                key={q}
-                type="button"
-                disabled={loading}
-                onClick={() => void handleSend(q)}
-                className="px-2.5 py-1 text-xs font-medium text-slate-500 bg-white border border-slate-200 hover:bg-slate-50 rounded-full whitespace-nowrap shrink-0 disabled:opacity-50"
-              >
-                {q}
-              </button>
-            ))}
           </div>
 
           <form onSubmit={handleSubmit} className="flex items-center gap-2">
             <label htmlFor="lemon-chat-input" className="sr-only">
-              向 Lemon 发送指令或提问
+              {t('chat.composerPlaceholder')}
             </label>
             <input
               ref={inputRef}
@@ -940,49 +1015,53 @@ export function ChatHubView({
               type="text"
               value={input}
               onChange={(e) => setInput(e.target.value)}
-              placeholder="直接提问，或输入 @Blueberry /圆桌 /集群（Ctrl+K 唤起全局指令）..."
-              className="flex-1 min-h-[44px] px-4 py-2.5 text-sm bg-[#F8FAFC] border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#2563EB]/25 focus:border-[#2563EB]"
+              placeholder={t('chat.composerPlaceholder')}
+              className="flex-1 min-w-0 min-h-[44px] px-3.5 py-2.5 text-sm bg-[#F8FAFC] border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#2563EB]/25 focus:border-[#2563EB]"
             />
             {loading && abortRef.current ? (
               <button
                 type="button"
                 onClick={handleStopStream}
-                aria-label="停止生成"
+                aria-label={t('chat.stop')}
                 className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-4 py-2.5 text-sm font-medium text-white bg-rose-600 hover:bg-rose-700 rounded-lg transition-colors whitespace-nowrap shrink-0"
               >
                 <Square className="w-3.5 h-3.5 fill-current" />
-                <span className="hidden sm:inline">停止</span>
+                <span className="hidden sm:inline">{t('chat.stop')}</span>
               </button>
             ) : (
               <button
                 type="submit"
                 disabled={loading || !input.trim()}
-                aria-label="发送消息"
+                aria-label={t('chat.send')}
                 className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-4 py-2.5 text-sm font-medium text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
               >
                 <Send className="w-4 h-4" />
-                <span className="hidden sm:inline">发送</span>
+                <span className="hidden sm:inline">{t('chat.send')}</span>
               </button>
             )}
           </form>
         </div>
       </section>
 
-      {/* Right Context Rail: Today Schedule + Quick Capture + Company Pulse */}
-      <aside className="w-full xl:w-80 shrink-0 flex flex-col gap-5 xl:overflow-y-auto xl:pr-0.5">
+      {/* Right Context Rail (collapsible on xl) */}
+      <aside
+        className={`w-full xl:w-80 shrink-0 flex flex-col gap-5 xl:overflow-y-auto xl:pr-0.5 ${
+          rightRailOpen ? '' : 'xl:hidden'
+        }`}
+      >
         {/* Today Schedule Card */}
         <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3.5">
           <div className="flex items-center justify-between">
             <h3 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
               <Calendar className="w-4 h-4 text-slate-500" />
-              今日日程
+              {t('chat.rightRail.schedule')}
             </h3>
             <button
               type="button"
               onClick={() => onNavigate('schedule')}
               className="text-xs font-medium text-[#2563EB] hover:underline whitespace-nowrap"
             >
-              全部日程
+              {t('common.all')}
             </button>
           </div>
 
@@ -1030,14 +1109,14 @@ export function ChatHubView({
           <div className="flex items-center justify-between">
             <h3 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
               <FileText className="w-4 h-4 text-slate-500" />
-              随手记灵感
+              {t('chat.rightRail.quickNote')}
             </h3>
             <button
               type="button"
               onClick={() => onNavigate('notes')}
               className="text-xs font-medium text-[#2563EB] hover:underline whitespace-nowrap"
             >
-              打开笔记库
+              {t('nav.notes')}
             </button>
           </div>
           <label htmlFor="quick-note-title" className="sr-only">
@@ -1048,7 +1127,7 @@ export function ChatHubView({
             type="text"
             value={quickNoteTitle}
             onChange={(e) => setQuickNoteTitle(e.target.value)}
-            placeholder="记下一个想法或会议主题..."
+            placeholder={t('notes.newNote')}
             className="w-full px-3 py-2 text-sm bg-[#F8FAFC] border border-slate-200 rounded-lg focus:outline-none focus:border-[#2563EB]"
           />
           <label htmlFor="quick-note-body" className="sr-only">
@@ -1059,7 +1138,7 @@ export function ChatHubView({
             rows={2}
             value={quickNoteBody}
             onChange={(e) => setQuickNoteBody(e.target.value)}
-            placeholder="补充关键要点（可选）..."
+            placeholder={t('chat.rightRail.quickNote')}
             className="w-full px-3 py-2 text-sm bg-[#F8FAFC] border border-slate-200 rounded-lg resize-none focus:outline-none focus:border-[#2563EB]"
           />
           {quickNoteError && <p className="text-xs text-red-600">{quickNoteError}</p>}
@@ -1067,7 +1146,7 @@ export function ChatHubView({
             type="submit"
             className="w-full min-h-[40px] px-4 py-2 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors"
           >
-            存入笔记库
+            {t('chat.quickSaveNote')}
           </button>
         </form>
 

@@ -2,6 +2,21 @@
 
 All notable changes to **Lemon** are documented in this file following [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.5.0] - 2026-12-30
+
+### Security & Fixed
+- **修复 `.env` 密钥在保存无关设置时被清空的问题 (`server.ts`)**：`applySettingsToEnv()` 改为仅按 `patch.clearKeys` 显式清理对应环境变量，不再因 `data/settings.json` 字段为空而误删 `.env` 注入的密钥；显式清空 `LEMON_CLUSTER_TOKEN` 时自动轮换 `runtimeClusterToken` 并持久化。
+- **修复真干活沙箱审批可重放已拒绝草案的漏洞 (`server.ts`)**：`POST /api/actions/:id/approve` 对 `rejected`、`executed` 及非 `pending_approval` 状态一律返回 HTTP `409`；`write_file` 草案记录文件 SHA-256 哈希与 `mtimeMs` 基线，审批写入前检测到磁盘文件被外部改动时拦截并返回 HTTP `409`。
+- **补齐 `/api/*` 显式 JSON 404 处理器 (`server.ts`)**：在 SPA 回退前拦截未知 API 路径，返回 HTTP `404` JSON，避免误返 `200 text/html`。
+- **统一 LAN MCP 认证头 (`server.ts`)**：`verifyWorkerBearer()` 同时支持 `Authorization: Bearer <token>` 与 `X-Lemon-Token` 请求头，与导出配置完全一致。
+- **修复集群节点版本漂移与回滚不一致 (`electron/workerClient.ts`, `electron/main.ts`, `src/lib/clusterDaemonTemplates.ts`, `server.ts`)**：桌面端工作机与 Go/Node 守护脚本改为上报真实 `appVersion`（`1.5.0`），心跳版本变化自动持久化；`deploy`/`rollback` 统一遵循 `EXCLUDE_DEMO_NODES`；Windows CPU 负载改为 `os.cpus()` 差分采样。
+- **修复云端登录模式下丢失本地 `chatMessages` 与 `connectors` (`src/lib/workspaceStore.ts`)**：即使登录 Firebase 云端模式仍持续将未上云的会话消息与连接器持久化到 `localStorage`。
+
+### Added & Changed
+- **高清像素品牌资产与多尺寸 ICO (`public/favicon.ico`, `build/icon.ico`, `public/lemon-mark.svg`, `index.html`, `vite.config.ts`)**：重新生成 `planes=1` 的 16/24/32/48/64/128/256 最近邻像素多帧 ICO 与 16×16 整型网格矢量 `lemon-mark.svg`；桌面端托盘与窗口优先加载 `.ico`（不再强制缩到 16×16）；Manifest 修正 `lang: 'zh-CN'` 与 `background_color: '#FFFBEB'`。
+- **多语言 AI 回复提示与接口一致性 (`server.ts`)**：核心 AI 接口新增可选 `locale` 参数（仅非 `zh-CN` 时附加目标语言提示并保留英文 JSON 键）；`GET /api/mcp/export` 支持动态 `companyName`；`POST /api/agent-spaces/:agentId/distill-skill` 返回最新 `space` 快照。
+- 同步升级 `package.json` 与 `src/config/capabilities.json` 版本号至 `1.5.0`，并扩展 `scripts/smoke-electron.mjs` 回归断言。
+
 ## [1.4.0] - 2026-12-30
 
 ### Added

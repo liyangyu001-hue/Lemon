@@ -852,7 +852,7 @@ export function buildStudioDiorama(
   emblemPlane.position.set(-0.55, 2.38, -6.315);
   root.add(emblemPlane);
   new THREE.TextureLoader().load(
-    '/pwa-192x192.png',
+    '/lemon-mark.svg',
     (tex) => {
       tex.colorSpace = THREE.SRGBColorSpace;
       tex.magFilter = THREE.NearestFilter;
@@ -864,7 +864,23 @@ export function buildStudioDiorama(
       disposables.push(tex);
     },
     undefined,
-    () => {}
+    () => {
+      new THREE.TextureLoader().load(
+        '/pwa-192x192.png',
+        (fallbackTex) => {
+          fallbackTex.colorSpace = THREE.SRGBColorSpace;
+          fallbackTex.magFilter = THREE.LinearFilter;
+          fallbackTex.minFilter = THREE.LinearMipmapLinearFilter;
+          fallbackTex.needsUpdate = true;
+          emblemMat.color.setHex(0xffffff);
+          emblemMat.map = fallbackTex;
+          emblemMat.needsUpdate = true;
+          disposables.push(fallbackTex);
+        },
+        undefined,
+        () => {}
+      );
+    }
   );
 
   // Brass picture lamp over Lemon frame
@@ -1333,7 +1349,15 @@ export function buildAgentWorkstation(
   mainScreen.userData = { agentId: agent.id };
   deskGroup.add(mainScreen);
 
-  // Secondary vertical side monitor
+  // Secondary vertical side monitor (grounded with stand arm to desk top y=0.78)
+  const sideMonStand = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.16, 0.05), metalMat);
+  sideMonStand.position.set(0.42, 0.86, -0.39);
+  sideMonStand.rotation.y = -0.38;
+  deskGroup.add(sideMonStand);
+  const sideMonBase = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.02, 0.12), metalMat);
+  sideMonBase.position.set(0.42, 0.785, -0.39);
+  sideMonBase.rotation.y = -0.38;
+  deskGroup.add(sideMonBase);
   const sideMon = new THREE.Mesh(
     new RoundedBoxGeometry(0.28, 0.42, 0.04, 2, 0.012),
     new THREE.MeshStandardMaterial({ color: 0x1e293b, emissive: colorHex, emissiveIntensity: 0.2 })
@@ -1400,6 +1424,7 @@ export interface ChibiCharacterRig {
   currentExpr: AgentExpression;
   isDarkVisor: boolean;
   isDarkSkin: boolean;
+  isRedFlesh: boolean;
   fruitSpecies: FruitSpecies;
   baseOffset: number;
   energy: number;
@@ -1414,6 +1439,7 @@ interface VoxelFruitSpec {
   faceScale: number;
   armX: number;
   isDarkSkin?: boolean;
+  isRedFlesh?: boolean;
   pitChar?: string;
 }
 
@@ -1563,6 +1589,7 @@ const VOXEL_FRUIT_SPECS: Record<FruitSpecies, VoxelFruitSpec> = {
     faceOffsetZ: 0.255,
     faceScale: 0.96,
     armX: 0.46,
+    isRedFlesh: true,
   },
   orange: {
     rows: [
@@ -1619,6 +1646,7 @@ const VOXEL_FRUIT_SPECS: Record<FruitSpecies, VoxelFruitSpec> = {
     faceOffsetZ: 0.255,
     faceScale: 0.96,
     armX: 0.49,
+    isRedFlesh: true,
   },
   mango: {
     rows: [
@@ -1656,7 +1684,8 @@ export function drawPixelFruitFaceCanvas(
   canvas: HTMLCanvasElement,
   expression: AgentExpression,
   isDarkVisor: boolean,
-  isDarkSkin = false
+  isDarkSkin = false,
+  isRedFlesh = false
 ): void {
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
@@ -1697,8 +1726,13 @@ export function drawPixelFruitFaceCanvas(
   }
 
   const eyeDark = '#0f172a';
-  const strokeMain = isDarkSkin ? '#ffffff' : '#1e293b';
-  const blush = isDarkSkin ? 'rgba(244, 114, 182, 0.85)' : 'rgba(244, 63, 94, 0.55)';
+  const strokeMain = isDarkSkin ? '#ffffff' : isRedFlesh ? '#4c0519' : '#1e293b';
+  const blush = isDarkSkin
+    ? 'rgba(244, 114, 182, 0.85)'
+    : isRedFlesh
+      ? 'rgba(255, 228, 230, 0.78)'
+      : 'rgba(244, 63, 94, 0.55)';
+  const mouthAccent = isDarkSkin ? '#fde047' : isRedFlesh ? '#4c0519' : '#e11d48';
 
   // Cute pixel blush cheeks
   px(6, 22, 9, 5, blush);
@@ -1709,7 +1743,7 @@ export function drawPixelFruitFaceCanvas(
     px(12, 16, 12, 4, strokeMain);
     px(40, 16, 12, 4, strokeMain);
     // Sleepy little round 'o' sigh mouth
-    px(29, 27, 6, 6, isDarkSkin ? '#fde047' : '#e11d48');
+    px(29, 27, 6, 6, mouthAccent);
   } else if (expression === 'happy') {
     px(12, 16, 4, 4, strokeMain);
     px(16, 12, 6, 4, strokeMain);
@@ -1727,7 +1761,7 @@ export function drawPixelFruitFaceCanvas(
     px(40, 10, 12, 12, '#ffffff');
     px(42, 12, 8, 8, eyeDark);
     px(46, 12, 4, 4, '#ffffff');
-    px(25, 26, 14, 8, isDarkSkin ? '#fde047' : '#e11d48');
+    px(25, 26, 14, 8, mouthAccent);
     px(27, 26, 10, 3, '#ffffff');
   } else if (expression === 'focused') {
     px(10, 7, 14, 3, strokeMain);
@@ -1862,6 +1896,7 @@ export function buildChibiAgentRig(
   const isDarkVisor = archetype === 'cyber_bot';
   const spec = VOXEL_FRUIT_SPECS[fruitSpecies];
   const isDarkSkin = Boolean(spec.isDarkSkin);
+  const isRedFlesh = Boolean(spec.isRedFlesh);
   const limbMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.65 });
   const shoeMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.4 });
   const accentMat = new THREE.MeshStandardMaterial({ color: colorHex, roughness: 0.35 });
@@ -1886,15 +1921,18 @@ export function buildChibiAgentRig(
   bodyGroup.add(leftLeg, rightLeg);
 
   // Build the plump 3D layered voxel pixel fruit body/head (NO cube heads!)
-  const { mesh: fruitMesh, frontZ } = buildVoxelFruitGroup(agent.id, fruitSpecies);
-  headGroup.position.set(0, 0.72, 0);
+  // Anchor bottom row edge cleanly onto leg thigh tops (y=0.34) with 0.02 overlap at y=0.32
+  const { mesh: fruitMesh, voxelSize, frontZ } = buildVoxelFruitGroup(agent.id, fruitSpecies);
+  const fruitPitch = 0.066;
+  const anchoredHeadY = 0.32 + ((spec.rows.length - 1) / 2) * fruitPitch + voxelSize / 2;
+  headGroup.position.set(0, anchoredHeadY, 0);
   headGroup.add(fruitMesh);
 
   // Transparent crisp nearest-neighbor pixel expression canvas flush on the fruit front!
   const faceCanvas = document.createElement('canvas');
   faceCanvas.width = 64;
   faceCanvas.height = 40;
-  drawPixelFruitFaceCanvas(faceCanvas, initialExpr, isDarkVisor, isDarkSkin);
+  drawPixelFruitFaceCanvas(faceCanvas, initialExpr, isDarkVisor, isDarkSkin, isRedFlesh);
   const faceTex = new THREE.CanvasTexture(faceCanvas);
   faceTex.colorSpace = THREE.SRGBColorSpace;
   faceTex.magFilter = THREE.NearestFilter;
@@ -2050,6 +2088,7 @@ export function buildChibiAgentRig(
     currentExpr: initialExpr,
     isDarkVisor,
     isDarkSkin,
+    isRedFlesh,
     fruitSpecies,
     baseOffset: idx * 1.17,
     energy,

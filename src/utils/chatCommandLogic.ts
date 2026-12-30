@@ -6,9 +6,12 @@ export type ParsedChatCommand =
   | { kind: 'direct_agent'; agent: AgentConfig; cleanPrompt: string }
   | { kind: 'chat'; prompt: string };
 
-const COUNCIL_PREFIX_RE = /^(?:\/圆桌|\/council|@全体|@all)\s*([\s\S]*)$/i;
-const CLUSTER_PREFIX_RE = /^(?:\/集群|\/派发|\/cluster|\/dispatch)\s*([\s\S]*)$/i;
-const MENTION_PREFIX_RE = /^@([^\s@,，:：]+)\s*([\s\S]*)$/;
+const COUNCIL_PREFIX_RE =
+  /^(?:\/圆桌\s*|@全体\s*|(?:\/council|@all)(?=[\s,，:：]|$)[,，:：]?\s*)([\s\S]*)$/i;
+const CLUSTER_PREFIX_RE =
+  /^(?:\/(?:集群|派发)\s*|\/(?:cluster|dispatch)(?=[\s,，:：]|$)[,，:：]?\s*)([\s\S]*)$/i;
+const MENTION_PREFIX_RE = /^@([^\s@,，:：]+)\s*[,，:：]?\s*([\s\S]*)$/;
+const MENTION_DELIM_RE = /^[\s,，:：]+\s*/;
 
 const AGENT_ALIASES: Record<string, string[]> = {
   agent_chief: ['lemon', '柠檬', '总管', 'ceo', '首席参谋'],
@@ -40,6 +43,53 @@ function findAgentByToken(token: string, agents: AgentConfig[]): AgentConfig | u
     return agents.find((a) => a.name.toLowerCase().startsWith(norm));
   }
   return undefined;
+}
+
+function matchMentionWithRoster(
+  trimmed: string,
+  agents: AgentConfig[]
+): { agent: AgentConfig; cleanPrompt: string } | null {
+  if (!trimmed.startsWith('@')) return null;
+  const afterAt = trimmed.slice(1);
+  const afterAtLower = afterAt.toLowerCase();
+
+  // 1. Match full agent names/ids (including names containing spaces) longest-first
+  const sortedCandidates = [...agents]
+    .filter((a) => a.name.trim().length > 0 || a.id.trim().length > 0)
+    .sort((a, b) => b.name.length - a.name.length);
+
+  for (const agent of sortedCandidates) {
+    const keys = [agent.name.trim(), agent.id.trim()].filter(Boolean);
+    for (const key of keys) {
+      const keyLower = key.toLowerCase();
+      if (!afterAtLower.startsWith(keyLower)) continue;
+      const tail = afterAt.slice(key.length);
+      if (tail.trim().length === 0) {
+        // Exact full name/id matched with no prompt body; do not let a shorter prefix hijack it.
+        return null;
+      }
+      const delimMatch = tail.match(MENTION_DELIM_RE);
+      if (!delimMatch) continue;
+      const rest = tail.slice(delimMatch[0].length).trim();
+      if (rest) {
+        return { agent, cleanPrompt: rest };
+      }
+      return null;
+    }
+  }
+
+  // 2. Fallback to single-token alias / prefix lookup
+  const mentionMatch = trimmed.match(MENTION_PREFIX_RE);
+  if (mentionMatch) {
+    const token = mentionMatch[1];
+    const rest = mentionMatch[2].trim();
+    const matchedAgent = findAgentByToken(token, agents);
+    if (matchedAgent && rest) {
+      return { agent: matchedAgent, cleanPrompt: rest };
+    }
+  }
+
+  return null;
 }
 
 export function parseChatCommand(rawInput: string, agents: AgentConfig[]): ParsedChatCommand {
@@ -76,18 +126,13 @@ export function parseChatCommand(rawInput: string, agents: AgentConfig[]): Parse
   }
 
   // 3. Direct @Agent Mention (whitelisted against provided agents; falls back to chat safely)
-  const mentionMatch = trimmed.match(MENTION_PREFIX_RE);
-  if (mentionMatch) {
-    const token = mentionMatch[1];
-    const rest = mentionMatch[2].trim();
-    const matchedAgent = findAgentByToken(token, agents);
-    if (matchedAgent && rest) {
-      return {
-        kind: 'direct_agent',
-        agent: matchedAgent,
-        cleanPrompt: rest,
-      };
-    }
+  const mention = matchMentionWithRoster(trimmed, agents);
+  if (mention) {
+    return {
+      kind: 'direct_agent',
+      agent: mention.agent,
+      cleanPrompt: mention.cleanPrompt,
+    };
   }
 
   // 4. Default personal assistant chat

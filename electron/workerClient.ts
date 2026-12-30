@@ -12,6 +12,7 @@ export interface WorkerConnectionConfig {
   machineName: string;
   slots: number;
   tags: string[];
+  appVersion?: string;
 }
 
 export interface WorkerStatusSnapshot {
@@ -107,6 +108,32 @@ export class LocalLanWorker {
     this.log('已断开局域网节点连接');
   }
 
+  private prevCpuTimes: { idle: number; total: number } | null = null;
+  private workerVersion = '1.5.0';
+
+  private sampleCpuLoadPct(): number {
+    const cpus = os.cpus();
+    let idle = 0;
+    let total = 0;
+    for (const cpu of cpus) {
+      const t = cpu.times;
+      idle += t.idle;
+      total += t.user + t.nice + t.sys + t.idle + t.irq;
+    }
+    if (!this.prevCpuTimes || total <= this.prevCpuTimes.total) {
+      this.prevCpuTimes = { idle, total };
+      if (process.platform !== 'win32') {
+        return Math.min(95, Math.max(0, Math.round((os.loadavg()[0] / Math.max(1, cpus.length)) * 100)));
+      }
+      return 0;
+    }
+    const deltaIdle = idle - this.prevCpuTimes.idle;
+    const deltaTotal = total - this.prevCpuTimes.total;
+    this.prevCpuTimes = { idle, total };
+    if (deltaTotal <= 0) return 0;
+    return Math.max(0, Math.min(100, Math.round(((deltaTotal - deltaIdle) / deltaTotal) * 100)));
+  }
+
   private async postJson<T>(url: string, token: string, endpoint: string, payload: unknown): Promise<T> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 15_000);
@@ -117,7 +144,7 @@ export class LocalLanWorker {
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
-          'User-Agent': 'Lemon-Desktop-Worker/1.0',
+          'User-Agent': `Lemon-Desktop-Worker/${this.workerVersion}`,
         },
         body: JSON.stringify(payload),
       });
@@ -246,6 +273,9 @@ export class LocalLanWorker {
       return this.getStatus();
     }
 
+    this.workerVersion = (cfg.appVersion || '').trim() || '1.5.0';
+    this.prevCpuTimes = null;
+    this.sampleCpuLoadPct();
     this.running = true;
     this.status.connecting = true;
     this.status.lastError = '';
@@ -275,7 +305,7 @@ export class LocalLanWorker {
           vramGb: gpu.vramGb,
           slotCount,
           tags: mergedTags,
-          appVersion: '1.3.0',
+          appVersion: this.workerVersion,
         }
       );
 
@@ -328,15 +358,16 @@ export class LocalLanWorker {
       this.heartbeatTimer = setInterval(async () => {
         if (!this.running || this.generation !== myGen) return;
         const memPct = Math.round(((os.totalmem() - os.freemem()) / os.totalmem()) * 100);
+        const sampledCpu = this.sampleCpuLoadPct();
         const g = await probeNvidiaGpu();
         const cpuPct = g.gpuUtilPct > 0
-          ? Math.max(10, Math.round(g.gpuUtilPct * 0.6))
-          : Math.min(95, Math.round((os.loadavg()[0] / Math.max(1, os.cpus().length)) * 100));
+          ? Math.max(sampledCpu, Math.round(g.gpuUtilPct * 0.6))
+          : sampledCpu;
         this.postJson(url, token, '/api/cluster/worker/heartbeat', {
           machineId: reg.machineId,
           cpuLoad: cpuPct,
           ramLoad: memPct,
-          appVersion: '1.3.0',
+          appVersion: this.workerVersion,
         }).catch(() => {});
       }, 8000);
     } catch (err) {

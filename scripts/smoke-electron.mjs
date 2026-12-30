@@ -65,6 +65,38 @@ try {
   assert.ok(html.includes('<title>Lemon'), 'index.html should contain Lemon title');
   console.log('SMOKE_HTML_OK');
 
+  // 2b. Real /favicon.ico (never SPA HTML) & /api/* JSON 404
+  const favRes = await fetch(`${base}/favicon.ico`);
+  assert.equal(favRes.status, 200);
+  const favCt = favRes.headers.get('content-type') || '';
+  assert.ok(!favCt.includes('text/html'), `/favicon.ico must NOT serve HTML, got: ${favCt}`);
+  const favBuf = Buffer.from(await favRes.arrayBuffer());
+  assert.ok(favBuf.length > 22, '/favicon.ico should be a non-empty ICO file');
+  assert.equal(favBuf.readUInt16LE(0), 0, 'ICO reserved header must be 0');
+  assert.equal(favBuf.readUInt16LE(2), 1, 'ICO type header must be 1');
+  assert.equal(favBuf.readUInt16LE(10), 1, 'ICO first frame planes must be 1');
+
+  const notFoundRes = await fetch(`${base}/api/nonexistent-check`);
+  assert.equal(notFoundRes.status, 404, '/api/nonexistent-check must return HTTP 404');
+  const notFoundCt = notFoundRes.headers.get('content-type') || '';
+  assert.ok(notFoundCt.includes('application/json'), `404 API response must be JSON, got: ${notFoundCt}`);
+  console.log('SMOKE_FAVICON_AND_404_OK');
+
+  // 2c. Saving unrelated settings must NOT wipe .env-only secrets
+  process.env.DEEPSEEK_API_KEY = 'sk-smoke-env-keep';
+  try {
+    const saveRes = await fetch(`${base}/api/settings`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ PUSH_DAILY_TIME: '09:30' }),
+    });
+    assert.equal(saveRes.status, 200);
+    assert.equal(process.env.DEEPSEEK_API_KEY, 'sk-smoke-env-keep', 'unrelated settings save must preserve .env-only secrets');
+  } finally {
+    delete process.env.DEEPSEEK_API_KEY;
+  }
+  console.log('SMOKE_SETTINGS_ENV_PRESERVE_OK');
+
   // 3. Zero-key AI status (must be honest ready: false)
   const aiRes = await fetch(`${base}/api/ai/status`);
   assert.equal(aiRes.status, 200);
@@ -111,7 +143,7 @@ try {
   const relRes = await fetch(`${base}/api/cluster/releases`);
   assert.equal(relRes.status, 200);
   const relJson = await relRes.json();
-  assert.equal(relJson.masterVersion, '1.4.0');
+  assert.equal(relJson.masterVersion, '1.5.0');
   assert.ok(relJson.summary && typeof relJson.summary.totalReal === 'number');
   assert.equal(typeof relJson.excludedCount, 'number', 'releases API must return auditable excludedCount');
 
@@ -212,7 +244,7 @@ try {
 
   const mcpCall = await fetch(`${base}/api/mcp`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', 'X-Lemon-Token': 'SMOKE_TEST_TOKEN' },
     body: JSON.stringify({
       jsonrpc: '2.0',
       id: 2,
@@ -221,6 +253,20 @@ try {
     }),
   });
   assert.equal(mcpCall.status, 200);
+
+  // Verify X-Lemon-Token is accepted by verifyWorkerBearer() (no loopback bypass on heartbeat)
+  const hbBadRes = await fetch(`${base}/api/cluster/worker/heartbeat`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Lemon-Token': 'WRONG_TOKEN' },
+    body: JSON.stringify({ machineId: 'nonexistent' }),
+  });
+  assert.equal(hbBadRes.status, 401, 'Wrong X-Lemon-Token must be rejected with 401');
+  const hbOkAuthRes = await fetch(`${base}/api/cluster/worker/heartbeat`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Lemon-Token': 'SMOKE_TEST_TOKEN' },
+    body: JSON.stringify({ machineId: 'nonexistent' }),
+  });
+  assert.equal(hbOkAuthRes.status, 404, 'Valid X-Lemon-Token must pass auth (404 for unknown machineId)');
 
   const exportRes = await fetch(`${base}/api/mcp/export?format=cursorrules`);
   assert.equal(exportRes.status, 200);
@@ -262,6 +308,27 @@ try {
   assert.equal(approveRes.status, 200);
   const writtenPath = path.join(tmpDataDir, 'workbench', 'hello.txt');
   assert.ok(fs.existsSync(writtenPath), 'approved file must be written inside workbench sandbox');
+
+  const reApproveRes = await fetch(`${base}/api/actions/${okPropJson.proposal.id}/approve`, { method: 'POST' });
+  assert.equal(reApproveRes.status, 409, 're-approving an executed proposal must return HTTP 409');
+
+  const rejPropRes = await fetch(`${base}/api/actions/propose`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      kind: 'write_file',
+      title: 'Smoke reject check',
+      relativePath: 'rejected.txt',
+      content: 'should never be written\n',
+    }),
+  });
+  assert.equal(rejPropRes.status, 200);
+  const rejPropJson = await rejPropRes.json();
+  const rejectRes = await fetch(`${base}/api/actions/${rejPropJson.proposal.id}/reject`, { method: 'POST' });
+  assert.equal(rejectRes.status, 200);
+  const approveRejectedRes = await fetch(`${base}/api/actions/${rejPropJson.proposal.id}/approve`, { method: 'POST' });
+  assert.equal(approveRejectedRes.status, 409, 'approving a rejected proposal must return HTTP 409');
+  assert.ok(!fs.existsSync(path.join(tmpDataDir, 'workbench', 'rejected.txt')), 'rejected file must never be written');
   console.log('SMOKE_SANDBOX_OK');
 
   // 12. v1.4.0 Webhook Push SSRF block + Feishu dryRun formatting

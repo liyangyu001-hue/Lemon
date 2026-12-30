@@ -13,6 +13,8 @@ export default defineConfig(() => {
       VitePWA({
         registerType: 'autoUpdate',
         includeAssets: [
+          'favicon.ico',
+          'lemon-mark.svg',
           'apple-touch-icon.png',
           'pwa-192x192.png',
           'pwa-512x512.png',
@@ -20,15 +22,22 @@ export default defineConfig(() => {
         ],
         manifest: {
           id: '/',
+          lang: 'zh-CN',
           name: 'Lemon · 个人助手与多智能体协同工作台',
           short_name: 'Lemon',
           description: '个人笔记、日程管理、多智能体 AI 公司、蜂巢模型路由与局域网多机算力集群。',
           theme_color: '#F7F8FA',
-          background_color: '#F4F1EA',
+          background_color: '#FFFBEB',
           display: 'standalone',
           start_url: '/',
           scope: '/',
           icons: [
+            {
+              src: '/lemon-mark.svg',
+              sizes: 'any',
+              type: 'image/svg+xml',
+              purpose: 'any',
+            },
             {
               src: '/pwa-192x192.png',
               sizes: '192x192',

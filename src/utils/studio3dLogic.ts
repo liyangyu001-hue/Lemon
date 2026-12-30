@@ -171,7 +171,7 @@ export const AGENT_MODEL_ARCHETYPES: ModelArchetypeMeta[] = [
   { id: 'fruit_mascot', label: '像素鲜果', description: '3D 立体像素水果本体（柠檬 / 水蜜桃 / 蓝莓 / 牛油果等）' },
   { id: 'cyber_bot', label: '赛博像素果', description: '像素水果 + 霓虹护目镜与发光天线' },
   { id: 'pixel_voxel', label: '耳机像素果', description: '像素水果 + 复古头戴监听耳机' },
-  { id: 'studio_cat', label: '猫耳像素果', description: '像素水果 + 可爱猫耳发箍与围巾' },
+  { id: 'studio_cat', label: '像素水果王', description: '像素水果 + 炫彩头带与小徽章' },
   { id: 'astronaut', label: '宇航像素果', description: '像素水果 + 透明太空头盔与喷射背包' },
 ];
 

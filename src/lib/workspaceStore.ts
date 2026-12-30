@@ -17,6 +17,7 @@ import {
 } from 'firebase/firestore';
 import { auth, db, googleProvider, handleFirestoreError, isFirebaseConfigured, OperationType } from './firebase';
 import { createSeedWorkspace } from './seedData';
+import { migrateLegacyTemplateAgent } from '../config/roleTemplates';
 import { BLUEPRINT_LIMITS, generateDocId } from '../utils/workspaceLogic';
 import type {
   AgentConfig,
@@ -61,7 +62,7 @@ function loadLocalWorkspace(): LocalSnapshot {
           profile: parsed.profile,
           notes: parsed.notes,
           events: Array.isArray(parsed.events) ? parsed.events : fallback.events,
-          agents: parsed.agents,
+          agents: parsed.agents.map(migrateLegacyTemplateAgent),
           tasks: Array.isArray(parsed.tasks) ? parsed.tasks : fallback.tasks,
           workflows: Array.isArray(parsed.workflows) ? parsed.workflows : fallback.workflows,
           coworkSessions: Array.isArray(parsed.coworkSessions)
@@ -338,22 +339,32 @@ export function useWorkspaceStore() {
 
         subList<AgentConfig>(
           'agents',
-          (id, d) => ({
-            id,
-            ownerId: String(d.ownerId || uid),
-            name: String(d.name || ''),
-            role: String(d.role || ''),
-            department: String(d.department || ''),
-            managerId: String(d.managerId || ''),
-            avatar: String(d.avatar || ''),
-            systemPrompt: String(d.systemPrompt || ''),
-            skills: Array.isArray(d.skills) ? (d.skills as string[]) : [],
-            heartbeatSchedule: String(d.heartbeatSchedule || '每日 09:00'),
-            monthlyBudget: Number(d.monthlyBudget || 0),
-            status: (d.status as AgentConfig['status']) || 'active',
-            createdAt: toIsoString(d.createdAt),
-            updatedAt: toIsoString(d.updatedAt),
-          }),
+          (id, d) =>
+            migrateLegacyTemplateAgent({
+              id,
+              ownerId: String(d.ownerId || uid),
+              name: String(d.name || ''),
+              role: String(d.role || ''),
+              department: String(d.department || ''),
+              managerId: String(d.managerId || ''),
+              avatar: String(d.avatar || ''),
+              systemPrompt: String(d.systemPrompt || ''),
+              skills: Array.isArray(d.skills) ? (d.skills as string[]) : [],
+              heartbeatSchedule: String(d.heartbeatSchedule || '每日 09:00'),
+              monthlyBudget: Number(d.monthlyBudget || 0),
+              status: (d.status as AgentConfig['status']) || 'active',
+              ...(d.modelArchetype ? { modelArchetype: d.modelArchetype as AgentConfig['modelArchetype'] } : {}),
+              ...(d.fruitSpecies ? { fruitSpecies: d.fruitSpecies as AgentConfig['fruitSpecies'] } : {}),
+              ...(typeof d.accentColor === 'string' && d.accentColor ? { accentColor: d.accentColor } : {}),
+              ...(d.thinkingStyle ? { thinkingStyle: d.thinkingStyle as AgentConfig['thinkingStyle'] } : {}),
+              ...(d.personality ? { personality: d.personality as AgentConfig['personality'] } : {}),
+              ...(typeof d.personalityNote === 'string' ? { personalityNote: d.personalityNote } : {}),
+              ...(typeof d.providerId === 'string' && d.providerId ? { providerId: d.providerId } : {}),
+              ...(typeof d.modelId === 'string' && d.modelId ? { modelId: d.modelId } : {}),
+              ...(typeof d.temperature === 'number' ? { temperature: d.temperature } : {}),
+              createdAt: toIsoString(d.createdAt),
+              updatedAt: toIsoString(d.updatedAt),
+            }),
           setAgents
         );
 
@@ -646,6 +657,15 @@ export function useWorkspaceStore() {
         heartbeatSchedule: draft.heartbeatSchedule.trim().slice(0, 80) || '每日 09:00',
         monthlyBudget: Math.min(100000, Math.max(0, Number(draft.monthlyBudget) || 0)),
         status: draft.status,
+        ...(draft.modelArchetype ? { modelArchetype: draft.modelArchetype } : {}),
+        ...(draft.fruitSpecies ? { fruitSpecies: draft.fruitSpecies } : {}),
+        ...(draft.accentColor ? { accentColor: draft.accentColor } : {}),
+        ...(draft.thinkingStyle ? { thinkingStyle: draft.thinkingStyle } : {}),
+        ...(draft.personality ? { personality: draft.personality } : {}),
+        ...(typeof draft.personalityNote === 'string' && draft.personalityNote ? { personalityNote: draft.personalityNote } : {}),
+        ...(draft.providerId ? { providerId: draft.providerId } : {}),
+        ...(draft.modelId ? { modelId: draft.modelId } : {}),
+        ...(typeof draft.temperature === 'number' ? { temperature: draft.temperature } : {}),
         createdAt: now,
         updatedAt: now,
       };
@@ -663,6 +683,15 @@ export function useWorkspaceStore() {
           heartbeatSchedule: item.heartbeatSchedule,
           monthlyBudget: item.monthlyBudget,
           status: item.status,
+          ...(item.modelArchetype ? { modelArchetype: item.modelArchetype } : {}),
+          ...(item.fruitSpecies ? { fruitSpecies: item.fruitSpecies } : {}),
+          ...(item.accentColor ? { accentColor: item.accentColor } : {}),
+          ...(item.thinkingStyle ? { thinkingStyle: item.thinkingStyle } : {}),
+          ...(item.personality ? { personality: item.personality } : {}),
+          ...(item.personalityNote ? { personalityNote: item.personalityNote } : {}),
+          ...(item.providerId ? { providerId: item.providerId } : {}),
+          ...(item.modelId ? { modelId: item.modelId } : {}),
+          ...(typeof item.temperature === 'number' ? { temperature: item.temperature } : {}),
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         }).catch((err) => handleFirestoreError(err, OperationType.CREATE, path));

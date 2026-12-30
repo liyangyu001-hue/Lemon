@@ -143,7 +143,7 @@ try {
   const relRes = await fetch(`${base}/api/cluster/releases`);
   assert.equal(relRes.status, 200);
   const relJson = await relRes.json();
-  assert.equal(relJson.masterVersion, '1.5.0');
+  assert.equal(relJson.masterVersion, '1.5.1');
   assert.ok(relJson.summary && typeof relJson.summary.totalReal === 'number');
   assert.equal(typeof relJson.excludedCount, 'number', 'releases API must return auditable excludedCount');
 

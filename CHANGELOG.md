@@ -2,6 +2,13 @@
 
 All notable changes to **Lemon** are documented in this file following [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.5.1] - 2026-12-30
+
+### Fixed & Changed
+- **全员纯血像素水果战队统一 (`roleTemplates.ts`, `studio3dLogic.ts`)**：将旧版混入的动物/杂项模板名（`Cash喵`、`Fox鬼才`、`Sloth省力君`、`Turbo卷王`、`Shield严谨`、`Sunny星光`、`Cut制片`、`Orbit出海`）全部统一升级为纯水果战队成员（`Mango 芒老板`、`Strawberry 莓鬼才`、`Orange 橙卷王`、`Watermelon 瓜省力`、`Blueberry 莓品控`、`Peach 桃美术`、`Strawberry 莓制片`、`Lemon 柠出海`），`studio_cat` 展示名改为 `像素水果王`；已招聘的旧角色加载时自动无损迁移并保留全部记忆与任务。
+- **修复 `createAgent()` 与 Firestore 映射丢失角色个性与水果品种字段的 Bug (`workspaceStore.ts`)**：此前招聘或克隆角色时会静默丢弃 `fruitSpecies`、`personality`、`personalityNote`、`thinkingStyle`、`modelArchetype`、`accentColor`、`providerId`、`modelId`、`temperature`，导致新招角色全部退化为黄色柠檬头像与默认「积极乐观」性格。
+- 将 `src/i18n/*.test.ts` 正式纳入 `npm test` 默认执行范围。
+
 ## [1.5.0] - 2026-12-30
 
 ### Security & Fixed

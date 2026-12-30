@@ -1,7 +1,9 @@
 import type {
+  AgentConfig,
   AgentModelArchetype,
   AgentPersonality,
   AgentThinkingStyle,
+  FruitSpecies,
   StudioSceneTemplate,
 } from '../types';
 
@@ -11,6 +13,7 @@ export interface RoleTemplateDef {
   role: string;
   department: string;
   modelArchetype: AgentModelArchetype;
+  fruitSpecies: FruitSpecies;
   accentColor: string;
   thinkingStyle: AgentThinkingStyle;
   personality: AgentPersonality;
@@ -24,11 +27,12 @@ export interface RoleTemplateDef {
 export const ROLE_TEMPLATES: RoleTemplateDef[] = [
   {
     id: 'tpl_growth_hustler',
-    name: 'Cash喵',
+    name: 'Mango 芒老板',
     role: '变现增长官',
     department: '商业增长部',
-    modelArchetype: 'studio_cat',
-    accentColor: '#10b981',
+    modelArchetype: 'fruit_mascot',
+    fruitSpecies: 'mango',
+    accentColor: '#f59e0b',
     thinkingStyle: 'ops_rigor',
     personality: 'money_hungry',
     personalityNote: '看到好点子立刻追问“怎么收费、谁买单、怎么三天回本”',
@@ -39,11 +43,12 @@ export const ROLE_TEMPLATES: RoleTemplateDef[] = [
   },
   {
     id: 'tpl_clever_writer',
-    name: 'Fox鬼才',
+    name: 'Strawberry 莓鬼才',
     role: '创意编剧导演',
     department: '内容创作部',
-    modelArchetype: 'pixel_voxel',
-    accentColor: '#8b5cf6',
+    modelArchetype: 'fruit_mascot',
+    fruitSpecies: 'strawberry',
+    accentColor: '#f43f5e',
     thinkingStyle: 'creative_spark',
     personality: 'clever_slacker',
     personalityNote: '端着冰美式摸鱼，却常甩出让人拍案叫绝的反转脚本',
@@ -54,11 +59,12 @@ export const ROLE_TEMPLATES: RoleTemplateDef[] = [
   },
   {
     id: 'tpl_workaholic_dev',
-    name: 'Turbo卷王',
+    name: 'Orange 橙卷王',
     role: '全栈研发工程师',
     department: '工程研发部',
-    modelArchetype: 'cyber_bot',
-    accentColor: '#ef4444',
+    modelArchetype: 'fruit_mascot',
+    fruitSpecies: 'orange',
+    accentColor: '#fb923c',
     thinkingStyle: 'systems_arch',
     personality: 'workaholic',
     personalityNote: '恨不得现在就写完上线，每次发言都抢着认领活儿',
@@ -69,11 +75,12 @@ export const ROLE_TEMPLATES: RoleTemplateDef[] = [
   },
   {
     id: 'tpl_lazy_efficiency',
-    name: 'Sloth省力君',
+    name: 'Watermelon 瓜省力',
     role: '流程极简顾问',
     department: '效率与运营部',
     modelArchetype: 'fruit_mascot',
-    accentColor: '#64748b',
+    fruitSpecies: 'watermelon',
+    accentColor: '#22c55e',
     thinkingStyle: 'first_principles',
     personality: 'lazy_slacker',
     personalityNote: '最怕加班和无用周会，专砍 80% 多余工序',
@@ -84,11 +91,12 @@ export const ROLE_TEMPLATES: RoleTemplateDef[] = [
   },
   {
     id: 'tpl_meticulous_risk',
-    name: 'Shield严谨',
+    name: 'Blueberry 莓品控',
     role: '法务与品控审查',
     department: '风控合规部',
-    modelArchetype: 'cyber_bot',
-    accentColor: '#0284c7',
+    modelArchetype: 'fruit_mascot',
+    fruitSpecies: 'blueberry',
+    accentColor: '#3b82f6',
     thinkingStyle: 'ops_rigor',
     personality: 'meticulous',
     personalityNote: '逐条检查版权、隐私与潜在翻车点，给稳稳的兜底',
@@ -99,11 +107,12 @@ export const ROLE_TEMPLATES: RoleTemplateDef[] = [
   },
   {
     id: 'tpl_optimistic_art',
-    name: 'Sunny星光',
+    name: 'Peach 桃美术',
     role: '3D 视觉美术总监',
     department: '视觉设计部',
-    modelArchetype: 'astronaut',
-    accentColor: '#f59e0b',
+    modelArchetype: 'fruit_mascot',
+    fruitSpecies: 'peach',
+    accentColor: '#fb7185',
     thinkingStyle: 'user_empathy',
     personality: 'optimistic',
     personalityNote: '阳光打气筒，把审美、构图和氛围感拉满',
@@ -114,11 +123,12 @@ export const ROLE_TEMPLATES: RoleTemplateDef[] = [
   },
   {
     id: 'tpl_video_producer',
-    name: 'Cut制片',
+    name: 'Strawberry 莓制片',
     role: '视频剪辑与节奏师',
     department: '内容创作部',
-    modelArchetype: 'pixel_voxel',
-    accentColor: '#ec4899',
+    modelArchetype: 'fruit_mascot',
+    fruitSpecies: 'strawberry',
+    accentColor: '#e11d48',
     thinkingStyle: 'user_empathy',
     personality: 'workaholic',
     personalityNote: '卡点狂魔，前 3 秒留不住人绝不收工',
@@ -129,11 +139,12 @@ export const ROLE_TEMPLATES: RoleTemplateDef[] = [
   },
   {
     id: 'tpl_global_scout',
-    name: 'Orbit出海',
+    name: 'Lemon 柠出海',
     role: '海外市场与选品官',
     department: '商业增长部',
-    modelArchetype: 'astronaut',
-    accentColor: '#14b8a6',
+    modelArchetype: 'fruit_mascot',
+    fruitSpecies: 'lemon',
+    accentColor: '#eab308',
     thinkingStyle: 'creative_spark',
     personality: 'money_hungry',
     personalityNote: '专门盯着海外高客单价赛道和美元变现机会',
@@ -143,6 +154,46 @@ export const ROLE_TEMPLATES: RoleTemplateDef[] = [
     tagline: '搞钱狂魔 · 瞄准海外高客单价',
   },
 ];
+
+const LEGACY_TEMPLATE_NAME_MAP: Record<string, string> = {
+  Cash喵: 'tpl_growth_hustler',
+  Fox鬼才: 'tpl_clever_writer',
+  Turbo卷王: 'tpl_workaholic_dev',
+  Sloth省力君: 'tpl_lazy_efficiency',
+  Shield严谨: 'tpl_meticulous_risk',
+  Sunny星光: 'tpl_optimistic_art',
+  Cut制片: 'tpl_video_producer',
+  Orbit出海: 'tpl_global_scout',
+};
+
+/**
+ * Seamlessly upgrades legacy non-fruit hired template agents (e.g. Cash喵, Fox鬼才)
+ * to the pure Pixel Fruit Squad identity and restores fields dropped by older createAgent().
+ */
+export function migrateLegacyTemplateAgent(agent: AgentConfig): AgentConfig {
+  const rawName = String(agent.name || '').trim();
+  const suffixMatch = rawName.match(/^(.+?)(\s*(?:#\d+|分身\d+))?$/);
+  const baseName = suffixMatch ? suffixMatch[1].trim() : rawName;
+  const suffix = suffixMatch && suffixMatch[2] ? suffixMatch[2] : '';
+
+  const templateId = LEGACY_TEMPLATE_NAME_MAP[baseName];
+  if (!templateId) return agent;
+
+  const tpl = ROLE_TEMPLATES.find((t) => t.id === templateId);
+  if (!tpl) return agent;
+
+  return {
+    ...agent,
+    name: `${tpl.name}${suffix}`,
+    modelArchetype: agent.modelArchetype || tpl.modelArchetype,
+    fruitSpecies: agent.fruitSpecies || tpl.fruitSpecies,
+    accentColor: agent.accentColor || tpl.accentColor,
+    thinkingStyle: agent.thinkingStyle || tpl.thinkingStyle,
+    personality: agent.personality || tpl.personality,
+    personalityNote: agent.personalityNote || tpl.personalityNote,
+    temperature: typeof agent.temperature === 'number' ? agent.temperature : tpl.temperature,
+  };
+}
 
 export interface CompanyBlueprintDef {
   id: string;

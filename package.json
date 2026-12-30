@@ -1,6 +1,6 @@
 {
   "name": "lemon",
-  "version": "1.5.0",
+  "version": "1.5.1",
   "description": "Lemon — 个人助手、多智能体 AI 公司、蜂巢模型路由与局域网多机算力集群跨端工作台",
   "license": "MIT",
   "type": "module",
@@ -31,7 +31,7 @@
     "preview": "vite preview",
     "clean": "node -e \"import('fs').then(f=>['dist','dist-electron','dev-dist','release','server.js'].forEach(p=>f.rmSync(p,{recursive:true,force:true})))\"",
     "lint": "tsc --noEmit",
-    "test": "node --test src/utils/*.test.ts",
+    "test": "node --test src/utils/*.test.ts src/i18n/*.test.ts",
     "build:electron": "vite build && node scripts/build-electron.mjs",
     "smoke:electron": "node scripts/smoke-electron.mjs",
     "desktop:dev": "npm run build:electron && electron .",

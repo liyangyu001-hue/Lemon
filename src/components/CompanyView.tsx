@@ -302,6 +302,7 @@ export function CompanyView({
       monthlyBudget: 400,
       status: 'active',
       modelArchetype: tpl.modelArchetype,
+      fruitSpecies: tpl.fruitSpecies,
       accentColor: tpl.accentColor,
       thinkingStyle: tpl.thinkingStyle,
       personality: tpl.personality,

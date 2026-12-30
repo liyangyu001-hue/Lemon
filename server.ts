@@ -176,16 +176,21 @@ interface ContextSummary {
 }
 
 function readAppVersion(): string {
-  try {
-    const pkgPath = path.resolve(__dirname, 'package.json');
-    if (fs.existsSync(pkgPath)) {
-      const parsed = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as { version?: string };
-      if (parsed.version && parsed.version.trim()) return parsed.version.trim();
+  const candidates = [
+    path.resolve(__dirname, 'package.json'),
+    path.resolve(__dirname, '..', 'package.json'),
+  ];
+  for (const pkgPath of candidates) {
+    try {
+      if (fs.existsSync(pkgPath)) {
+        const parsed = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as { version?: string };
+        if (parsed.version && parsed.version.trim()) return parsed.version.trim();
+      }
+    } catch {
+      // try next candidate
     }
-  } catch {
-    // fallback below
   }
-  return '1.5.0';
+  return process.env.npm_package_version || '1.5.1';
 }
 
 const APP_VERSION = readAppVersion();

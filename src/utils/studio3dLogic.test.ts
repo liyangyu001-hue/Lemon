@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { migrateLegacyTemplateAgent } from '../config/roleTemplates.ts';
 import {
   AGENT_MODEL_ARCHETYPES,
   AGENT_PERSONALITIES,
@@ -78,7 +79,7 @@ test('estimateTokens and computeGroupChatStats aggregate multi-agent contributio
     {
       senderType: 'agent',
       agentId: 'a1',
-      senderName: '搞钱喵',
+      senderName: '芒老板',
       senderRole: '增长官',
       content: '先定价 99 元做首单验证，三天内回收成本！',
       durationMs: 1200,
@@ -87,7 +88,7 @@ test('estimateTokens and computeGroupChatStats aggregate multi-agent contributio
     {
       senderType: 'agent',
       agentId: 'a2',
-      senderName: '摸鱼狐',
+      senderName: '莓鬼才',
       senderRole: '编剧',
       content: '别拍十条了，拍一条反转爆款就行。',
       durationMs: 800,
@@ -126,4 +127,47 @@ test('computeStudioWorkstationSlots keeps 4 and 10 desks inside diorama and clea
       }
     }
   }
+});
+
+test('migrateLegacyTemplateAgent upgrades Cash喵 & Fox鬼才 to pure fruit identities and restores dropped traits', () => {
+  const legacyCash = migrateLegacyTemplateAgent({
+    id: 'agent_cash',
+    ownerId: 'local_owner',
+    name: 'Cash喵',
+    role: '变现增长官',
+    department: '商业增长部',
+    managerId: 'agent_chief',
+    avatar: '',
+    systemPrompt: 'prompt',
+    skills: ['定价策略'],
+    heartbeatSchedule: '按群聊指令触发',
+    monthlyBudget: 400,
+    status: 'active',
+    createdAt: '2026-12-30T00:00:00.000Z',
+    updatedAt: '2026-12-30T00:00:00.000Z',
+  });
+  assert.equal(legacyCash.name, 'Mango 芒老板');
+  assert.equal(legacyCash.fruitSpecies, 'mango');
+  assert.equal(legacyCash.personality, 'money_hungry');
+  assert.equal(legacyCash.modelArchetype, 'fruit_mascot');
+
+  const legacyFox = migrateLegacyTemplateAgent({
+    id: 'agent_fox',
+    ownerId: 'local_owner',
+    name: 'Fox鬼才 #2',
+    role: '创意编剧导演',
+    department: '内容创作部',
+    managerId: 'agent_chief',
+    avatar: '',
+    systemPrompt: 'prompt',
+    skills: ['爆款脚本'],
+    heartbeatSchedule: '按群聊指令触发',
+    monthlyBudget: 400,
+    status: 'active',
+    createdAt: '2026-12-30T00:00:00.000Z',
+    updatedAt: '2026-12-30T00:00:00.000Z',
+  });
+  assert.equal(legacyFox.name, 'Strawberry 莓鬼才 #2');
+  assert.equal(legacyFox.fruitSpecies, 'strawberry');
+  assert.equal(legacyFox.personality, 'clever_slacker');
 });

@@ -111,7 +111,7 @@ try {
   const relRes = await fetch(`${base}/api/cluster/releases`);
   assert.equal(relRes.status, 200);
   const relJson = await relRes.json();
-  assert.equal(relJson.masterVersion, '1.3.0');
+  assert.equal(relJson.masterVersion, '1.4.0');
   assert.ok(relJson.summary && typeof relJson.summary.totalReal === 'number');
   assert.equal(typeof relJson.excludedCount, 'number', 'releases API must return auditable excludedCount');
 
@@ -199,6 +199,92 @@ try {
   const plazaJson = await plazaGet.json();
   assert.ok(Array.isArray(plazaJson.posts) && plazaJson.posts.length >= 3);
   console.log('SMOKE_PLAZA_OK');
+
+  // 10. v1.4.0 Local MCP Server + Rules Export
+  const mcpList = await fetch(`${base}/api/mcp`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+  });
+  assert.equal(mcpList.status, 200);
+  const mcpListJson = await mcpList.json();
+  assert.equal(mcpListJson.result?.tools?.length, 4, 'MCP must expose 4 tools');
+
+  const mcpCall = await fetch(`${base}/api/mcp`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/call',
+      params: { name: 'lemon_search_memories', arguments: { limit: 3 } },
+    }),
+  });
+  assert.equal(mcpCall.status, 200);
+
+  const exportRes = await fetch(`${base}/api/mcp/export?format=cursorrules`);
+  assert.equal(exportRes.status, 200);
+  const exportJson = await exportRes.json();
+  assert.equal(exportJson.filename, '.cursorrules');
+  assert.ok(String(exportJson.content || '').length > 10);
+  console.log('SMOKE_MCP_OK');
+
+  // 11. v1.4.0 Sandboxed Action Workbench (block traversal & dangerous cmd, approve safe write_file)
+  const badPathRes = await fetch(`${base}/api/actions/propose`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ kind: 'write_file', relativePath: '../../evil.txt', content: 'nope' }),
+  });
+  assert.equal(badPathRes.status, 400, 'path traversal must be blocked with HTTP 400');
+
+  const badCmdRes = await fetch(`${base}/api/actions/propose`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ kind: 'run_command', command: 'rm -rf /' }),
+  });
+  assert.equal(badCmdRes.status, 400, 'destructive command must be blocked with HTTP 400');
+
+  const okPropRes = await fetch(`${base}/api/actions/propose`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      kind: 'write_file',
+      title: 'Smoke write hello.txt',
+      relativePath: 'hello.txt',
+      content: 'hello lemon v1.4.0\n',
+    }),
+  });
+  assert.equal(okPropRes.status, 200);
+  const okPropJson = await okPropRes.json();
+  assert.ok(okPropJson.proposal?.diffText?.includes('+hello lemon v1.4.0'));
+
+  const approveRes = await fetch(`${base}/api/actions/${okPropJson.proposal.id}/approve`, { method: 'POST' });
+  assert.equal(approveRes.status, 200);
+  const writtenPath = path.join(tmpDataDir, 'workbench', 'hello.txt');
+  assert.ok(fs.existsSync(writtenPath), 'approved file must be written inside workbench sandbox');
+  console.log('SMOKE_SANDBOX_OK');
+
+  // 12. v1.4.0 Webhook Push SSRF block + Feishu dryRun formatting
+  const badHook = await fetch(`${base}/api/push/test`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ webhookUrl: 'http://127.0.0.1:9999/hook', dryRun: true }),
+  });
+  assert.equal(badHook.status, 400, 'SSRF private webhook must be blocked');
+
+  const okHook = await fetch(`${base}/api/push/test`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      webhookUrl: 'https://open.feishu.cn/open-apis/bot/v2/hook/test',
+      dryRun: true,
+    }),
+  });
+  assert.equal(okHook.status, 200);
+  const okHookJson = await okHook.json();
+  assert.equal(okHookJson.channel, 'feishu');
+  assert.equal(okHookJson.payload?.msg_type, 'text');
+  console.log('SMOKE_PUSH_OK');
 
   console.log('SMOKE_ALL_PASSED=true');
 } finally {

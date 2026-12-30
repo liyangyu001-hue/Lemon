@@ -10,6 +10,7 @@ import {
   Eye,
   EyeOff,
   FileCheck2,
+  FolderLock,
   GitBranch,
   Play,
   Plus,
@@ -22,6 +23,7 @@ import {
   X,
 } from 'lucide-react';
 import { AgentAvatar } from './AgentAvatar';
+import { ActionSandboxPanel } from './ActionSandboxPanel';
 import { BattleReportCardModal } from './BattleReportCardModal';
 import { MarkdownView } from './MarkdownView';
 import type { AgentLiveState } from './VisualOfficeStage';
@@ -151,7 +153,7 @@ export function CollabWorkflowView({
   initialCoworkPrompt,
   onConsumeTourPreset,
 }: CollabWorkflowViewProps) {
-  const [subTab, setSubTab] = useState<'cowork' | 'workflows' | 'gateway'>('cowork');
+  const [subTab, setSubTab] = useState<'cowork' | 'sandbox' | 'workflows' | 'gateway'>('cowork');
   const [showStudio, setShowStudio] = useState(true);
   const [sceneTemplate, setSceneTemplate] = useState<StudioSceneTemplate>(initialSceneTemplate || 'warm');
   const [spaceSummaries, setSpaceSummaries] = useState<Record<string, AgentSpaceSummary>>({});
@@ -742,7 +744,7 @@ export function CollabWorkflowView({
           </p>
         </div>
 
-        <div className="grid grid-cols-3 w-full lg:w-auto lg:inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg shrink-0">
+        <div className="grid grid-cols-4 w-full lg:w-auto lg:inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg shrink-0">
           <button
             type="button"
             onClick={() => setSubTab('cowork')}
@@ -753,6 +755,17 @@ export function CollabWorkflowView({
             <Users className="w-3.5 h-3.5 shrink-0" />
             <span className="sm:hidden">结伴</span>
             <span className="hidden sm:inline">结伴工作台</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setSubTab('sandbox')}
+            className={`inline-flex items-center justify-center gap-1.5 px-2 sm:px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+              subTab === 'sandbox' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <FolderLock className="w-3.5 h-3.5 shrink-0" />
+            <span className="sm:hidden">沙箱</span>
+            <span className="hidden sm:inline">真干活沙箱</span>
           </button>
           <button
             type="button"
@@ -1422,6 +1435,9 @@ export function CollabWorkflowView({
           </div>
         </div>
       )}
+
+      {/* VIEW A2: SANDBOXED ACTION WORKBENCH */}
+      {subTab === 'sandbox' && <ActionSandboxPanel onToast={flashToast} />}
 
       {/* VIEW B: AUTOMATED WORKFLOWS */}
       {subTab === 'workflows' && (

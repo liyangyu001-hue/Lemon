@@ -2,6 +2,26 @@
 
 All notable changes to **Lemon** are documented in this file following [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.4.0] - 2026-12-30
+
+### Added
+- **本地算力自动探测 & 句子级省 Token 检索（借鉴 `local-agent-studio` / `ArcRift`）**：
+  - `GET /api/hive/discover-local`：一键探测本机 `Ollama (11434)` 与 `LM Studio (1234)` 在线状态和已安装模型；支持动态传入任意 Ollama 模型名，免 Key 白嫖本机显卡。
+  - `localBrainRagLogic.ts`：对话上下文自动按关键词与置顶权重进行**句子级精剪（Sentence Trimming）**，大幅降低 Prompt Token 消耗。
+  - `NotesView` 新增本地文件拖拽/按钮导入（`.md/.txt/.json/代码` 文本文件，单文件 ≤ 64 KB）。
+- **跨工具记忆共享 MCP Server & 技能自进化（借鉴 `Obidel/Agentmemory` / `Hermes Agent`）**：
+  - `POST /api/mcp`：标准 JSON-RPC 2.0 MCP 接口，暴露 `lemon_search_memories`、`lemon_list_skills`、`lemon_add_memory`、`lemon_list_opportunities` 4 个工具（本机回环免 Token 直连，局域网调用校验 `X-Lemon-Token`）。
+  - `GET /api/mcp/export?format=cursorrules|claudemd|json`：一键导出 `.cursorrules`、`CLAUDE.md` 与 JSON 记忆包，让 Cursor / Claude Desktop / Antigravity 共享 Lemon 记忆与技能。
+  - `POST /api/agent-spaces/:agentId/distill-skill` 与对话回复 **「提炼为技能」** 按钮：一键把优质回答蒸馏成可复用技能。
+- **真干活沙箱审批 Diff 工作台（借鉴 `Orkas` / `Planning with Files` / `SafeAgents`）**：
+  - 新增 `ActionSandboxPanel` 与 `/api/actions*` 后端接口：Commander 自动拆解生成 `PLAN.md` 与文件/命令草案，强校验沙箱目录边界（拦截 `..`、绝对路径、`.env`/`.git`/密钥文件）与高危命令拦截（`rm -rf`/`del /s`/`curl|sh`），先看彩色 Unified Diff 再点「批准并执行」。
+- **多通道定时主动推送 Webhook（借鉴 `OpenClaw`）**：
+  - 原生支持飞书、钉钉、企业微信、Telegram 与通用 JSON Webhook，内置 SSRF 内网拦截、每日简报定时调度与设置中心一键测试。
+
+### Fixed
+- 修复 `extractJsonObject()` 在 JSON 字符串内部包含嵌套 ```` ```python ```` 代码块时提前截断导致 `codeDraft` 落回兜底文案的问题。
+- `server.ts` 集群台账 `masterVersion` / `desiredVersion` 改为动态读取 `package.json` 版本号。
+
 ## [1.3.1] - 2026-12-27
 
 ### Fixed

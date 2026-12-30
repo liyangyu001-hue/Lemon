@@ -8,6 +8,9 @@ export interface RuntimeSettings {
   OPENAI_BASE_URL: string;
   OPENROUTER_API_KEY: string;
   OLLAMA_BASE_URL: string;
+  PUSH_WEBHOOK_URL: string;
+  PUSH_DAILY_TIME: string;
+  ACTION_WORKSPACE_DIR: string;
 }
 
 export interface RuntimeSettingsPatch {
@@ -20,6 +23,9 @@ export interface RuntimeSettingsPatch {
   OPENAI_BASE_URL?: string;
   OPENROUTER_API_KEY?: string;
   OLLAMA_BASE_URL?: string;
+  PUSH_WEBHOOK_URL?: string;
+  PUSH_DAILY_TIME?: string;
+  ACTION_WORKSPACE_DIR?: string;
   clearKeys?: Array<keyof RuntimeSettings>;
 }
 
@@ -31,6 +37,7 @@ export interface PublicSettingsView {
     OPENROUTER_API_KEY: boolean;
     OLLAMA_BASE_URL: boolean;
     LEMON_CLUSTER_TOKEN: boolean;
+    PUSH_WEBHOOK_URL: boolean;
   };
   masked: {
     GEMINI_API_KEY: string;
@@ -38,11 +45,14 @@ export interface PublicSettingsView {
     OPENAI_API_KEY: string;
     OPENROUTER_API_KEY: string;
     LEMON_CLUSTER_TOKEN: string;
+    PUSH_WEBHOOK_URL: string;
   };
   geminiModel: string;
   ollamaBaseUrl: string;
   openaiBaseUrl: string;
   deepseekBaseUrl: string;
+  pushDailyTime: string;
+  actionWorkspaceDir: string;
   clusterTokenConfigured: boolean;
   clusterTokenPreview: string;
 }
@@ -57,6 +67,9 @@ export const EMPTY_RUNTIME_SETTINGS: RuntimeSettings = {
   OPENAI_BASE_URL: 'https://api.openai.com/v1',
   OPENROUTER_API_KEY: '',
   OLLAMA_BASE_URL: '',
+  PUSH_WEBHOOK_URL: '',
+  PUSH_DAILY_TIME: '',
+  ACTION_WORKSPACE_DIR: '',
 };
 
 const SECRET_KEYS = new Set<keyof RuntimeSettings>([
@@ -65,6 +78,7 @@ const SECRET_KEYS = new Set<keyof RuntimeSettings>([
   'OPENAI_API_KEY',
   'OPENROUTER_API_KEY',
   'LEMON_CLUSTER_TOKEN',
+  'PUSH_WEBHOOK_URL',
 ]);
 
 export function maskSecret(raw: string): string {
@@ -127,6 +141,7 @@ export function buildPublicSettingsView(
   const openrouterKey = pick('OPENROUTER_API_KEY');
   const clusterToken = pick('LEMON_CLUSTER_TOKEN');
   const ollamaBaseUrl = pick('OLLAMA_BASE_URL');
+  const pushWebhookUrl = pick('PUSH_WEBHOOK_URL');
 
   return {
     configured: {
@@ -136,6 +151,7 @@ export function buildPublicSettingsView(
       OPENROUTER_API_KEY: Boolean(openrouterKey),
       OLLAMA_BASE_URL: Boolean(ollamaBaseUrl),
       LEMON_CLUSTER_TOKEN: Boolean(clusterToken),
+      PUSH_WEBHOOK_URL: Boolean(pushWebhookUrl),
     },
     masked: {
       GEMINI_API_KEY: maskSecret(geminiKey),
@@ -143,11 +159,14 @@ export function buildPublicSettingsView(
       OPENAI_API_KEY: maskSecret(openaiKey),
       OPENROUTER_API_KEY: maskSecret(openrouterKey),
       LEMON_CLUSTER_TOKEN: maskSecret(clusterToken),
+      PUSH_WEBHOOK_URL: maskSecret(pushWebhookUrl),
     },
     geminiModel: pick('GEMINI_MODEL', 'gemini-helium'),
     ollamaBaseUrl,
     openaiBaseUrl: pick('OPENAI_BASE_URL', 'https://api.openai.com/v1'),
     deepseekBaseUrl: pick('DEEPSEEK_BASE_URL', 'https://api.deepseek.com/v1'),
+    pushDailyTime: pick('PUSH_DAILY_TIME'),
+    actionWorkspaceDir: pick('ACTION_WORKSPACE_DIR'),
     clusterTokenConfigured: Boolean(clusterToken),
     clusterTokenPreview: maskSecret(clusterToken),
   };

@@ -67,10 +67,49 @@ export function buildBrainStatusSummary(
 
 export function extractJsonObject<T = Record<string, unknown>>(rawText: string): T | null {
   if (!rawText || typeof rawText !== 'string') return null;
+  const scanBalancedJson = (input: string): T | null => {
+    const start = input.indexOf('{');
+    if (start === -1) return null;
+
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    for (let i = start; i < input.length; i += 1) {
+      const ch = input[i];
+      if (escaped) {
+        escaped = false;
+        continue;
+      }
+      if (ch === '\\' && inString) {
+        escaped = true;
+        continue;
+      }
+      if (ch === '"') {
+        inString = !inString;
+        continue;
+      }
+      if (inString) continue;
+      if (ch === '{') depth += 1;
+      else if (ch === '}') {
+        depth -= 1;
+        if (depth === 0) {
+          const candidate = input.slice(start, i + 1);
+          try {
+            const parsed = JSON.parse(candidate) as T;
+            if (parsed && typeof parsed === 'object') return parsed;
+          } catch {
+            return null;
+          }
+        }
+      }
+    }
+    return null;
+  };
+
   let cleaned = rawText.trim();
-  const fenceMatch = cleaned.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  if (fenceMatch) {
-    cleaned = fenceMatch[1].trim();
+  // Strip ONLY outer leading/trailing markdown code fences so nested ```python blocks inside JSON strings survive intact
+  if (/^```(?:json)?\s*/i.test(cleaned) && /\s*```$/.test(cleaned)) {
+    cleaned = cleaned.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '').trim();
   }
 
   // Try direct parse first
@@ -81,41 +120,5 @@ export function extractJsonObject<T = Record<string, unknown>>(rawText: string):
     // Fall through to balanced brace scan
   }
 
-  // Scan for the first balanced JSON object
-  const start = cleaned.indexOf('{');
-  if (start === -1) return null;
-
-  let depth = 0;
-  let inString = false;
-  let escaped = false;
-  for (let i = start; i < cleaned.length; i += 1) {
-    const ch = cleaned[i];
-    if (escaped) {
-      escaped = false;
-      continue;
-    }
-    if (ch === '\\' && inString) {
-      escaped = true;
-      continue;
-    }
-    if (ch === '"') {
-      inString = !inString;
-      continue;
-    }
-    if (inString) continue;
-    if (ch === '{') depth += 1;
-    else if (ch === '}') {
-      depth -= 1;
-      if (depth === 0) {
-        const candidate = cleaned.slice(start, i + 1);
-        try {
-          const parsed = JSON.parse(candidate) as T;
-          if (parsed && typeof parsed === 'object') return parsed;
-        } catch {
-          return null;
-        }
-      }
-    }
-  }
-  return null;
+  return scanBalancedJson(cleaned) || (cleaned !== rawText.trim() ? scanBalancedJson(rawText.trim()) : null);
 }

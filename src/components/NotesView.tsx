@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   CalendarPlus,
@@ -11,10 +11,12 @@ import {
   Search,
   Sparkles,
   Trash2,
+  Upload,
 } from 'lucide-react';
 import { MarkdownView } from './MarkdownView';
 import { runNoteAssist } from '../lib/apiClient';
 import { getTodayIso } from '../lib/seedData';
+import { validateLocalImportFile } from '../utils/localBrainRagLogic';
 import { filterNotes, recommendBestAgent, validateNoteDraft } from '../utils/workspaceLogic';
 import type { AgentConfig, CompanyTask, Note, ScheduleEvent } from '../types';
 
@@ -46,6 +48,37 @@ export function NotesView({
   const [activeFolder, setActiveFolder] = useState('全部');
   const [selectedId, setSelectedId] = useState<string>(notes[0]?.id || '');
   const [mobileShowEditor, setMobileShowEditor] = useState(false);
+  const [dragOver, setDragOver] = useState(false);
+  const importInputRef = useRef<HTMLInputElement>(null);
+
+  const handleImportFiles = async (fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0) return;
+    let imported = 0;
+    const errors: string[] = [];
+    for (const file of Array.from(fileList)) {
+      const check = validateLocalImportFile(file.name, file.size);
+      if (!check.ok) {
+        errors.push(`${file.name}: ${check.error}`);
+        continue;
+      }
+      const text = await file.text();
+      await onCreateNote({
+        title: file.name,
+        content: text,
+        folder: '架构设计',
+        tags: ['本地导入'],
+        pinned: false,
+        sourceAgent: '本地文件',
+      });
+      imported += 1;
+    }
+    if (imported > 0) {
+      flashStatus(`已导入 ${imported} 个本地文件（对话时自动按句子级精准裁剪，大幅省 Token）`);
+    }
+    if (errors.length > 0) {
+      setFormError(errors[0]);
+    }
+  };
 
   const [isCreating, setIsCreating] = useState(false);
   const [previewMode, setPreviewMode] = useState(false);
@@ -233,21 +266,55 @@ export function NotesView({
     <div className="flex flex-col lg:flex-row gap-5 h-full min-h-0">
       {/* Left Column: Notes Directory */}
       <section
+        onDragOver={(e) => {
+          e.preventDefault();
+          setDragOver(true);
+        }}
+        onDragLeave={() => setDragOver(false)}
+        onDrop={(e) => {
+          e.preventDefault();
+          setDragOver(false);
+          void handleImportFiles(e.dataTransfer.files);
+        }}
         className={`${
           mobileShowEditor ? 'hidden lg:flex' : 'flex'
-        } w-full lg:w-80 xl:w-96 shrink-0 flex-col bg-white border border-slate-200 rounded-xl overflow-hidden`}
+        } w-full lg:w-80 xl:w-96 shrink-0 flex-col bg-white border rounded-xl overflow-hidden transition-colors ${
+          dragOver ? 'border-[#2563EB] bg-blue-50/40' : 'border-slate-200'
+        }`}
       >
         <div className="p-4 border-b border-slate-200 space-y-3">
           <div className="flex items-center justify-between gap-2">
             <h2 className="text-base font-semibold text-slate-900">知识笔记库</h2>
-            <button
-              type="button"
-              onClick={startNewNote}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-lg transition-colors whitespace-nowrap shrink-0"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              新建笔记
-            </button>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <input
+                ref={importInputRef}
+                type="file"
+                multiple
+                accept=".md,.txt,.json,.ts,.tsx,.js,.jsx,.py,.css,.html,.yml,.yaml,.csv"
+                className="hidden"
+                onChange={(e) => {
+                  void handleImportFiles(e.target.files);
+                  e.target.value = '';
+                }}
+              />
+              <button
+                type="button"
+                title="支持拖拽或点击导入 .md / .txt / 代码文件"
+                onClick={() => importInputRef.current?.click()}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                导入
+              </button>
+              <button
+                type="button"
+                onClick={startNewNote}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-lg transition-colors whitespace-nowrap"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                新建
+              </button>
+            </div>
           </div>
 
           <div className="relative">

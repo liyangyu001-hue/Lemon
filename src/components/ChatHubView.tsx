@@ -23,6 +23,7 @@ import { getTodayIso } from '../lib/seedData';
 import {
   buildWorkspaceContextPayload,
   createAgentMemory,
+  distillAgentSkill,
   fetchAiStatus,
   quickDispatchCluster,
   streamCoworkGroupChat,
@@ -98,6 +99,7 @@ export function ChatHubView({
   const [error, setError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [savedMemoryKeys, setSavedMemoryKeys] = useState<Record<string, boolean>>({});
+  const [distilledSkillKeys, setDistilledSkillKeys] = useState<Record<string, boolean>>({});
   const [messageSenders, setMessageSenders] = useState<
     Record<string, { agentId: string; name: string; role: string }>
   >({});
@@ -443,6 +445,19 @@ export function ChatHubView({
       showToast(`记住了！已写入 ${targetName} 的专属长期记忆`);
     } catch (err) {
       setError(err instanceof Error ? err.message : '写入记忆失败，请稍后重试。');
+    }
+  };
+
+  const handleDistillSkill = async (msgId: string, content: string) => {
+    const senderMeta = messageSenders[content.slice(0, 48)];
+    const targetId = senderMeta?.agentId || agents[0]?.id || 'agent_chief';
+    const targetName = senderMeta?.name || agents[0]?.name || 'Lemon';
+    try {
+      const res = await distillAgentSkill(targetId, { content, sourceHint: '对话回复' });
+      setDistilledSkillKeys((prev) => ({ ...prev, [msgId]: true }));
+      showToast(`已提炼技能「${res.skill.name}」存入 ${targetName} 专属空间`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '提炼技能失败，请稍后重试。');
     }
   };
 
@@ -800,6 +815,19 @@ export function ChatHubView({
                         >
                           <ClipboardPlus className="w-3.5 h-3.5" />
                           派发任务
+                        </button>
+                        <button
+                          type="button"
+                          disabled={Boolean(distilledSkillKeys[msg.id])}
+                          onClick={() => void handleDistillSkill(msg.id, msg.content)}
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                            distilledSkillKeys[msg.id]
+                              ? 'text-blue-700 bg-blue-50'
+                              : 'text-blue-700 hover:bg-blue-50/80'
+                          }`}
+                        >
+                          <Sparkles className="w-3.5 h-3.5" />
+                          {distilledSkillKeys[msg.id] ? '已沉淀技能' : '提炼为技能'}
                         </button>
                       </div>
                     </>

@@ -1,6 +1,15 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { CheckCircle2, FolderOpen, KeyRound, Laptop, Monitor, Save, Settings, X } from 'lucide-react';
-import { fetchSettings, saveSettings } from '../lib/apiClient';
+import { Bell, CheckCircle2, Copy, Download, FolderOpen, KeyRound, Laptop, Monitor, Radar, Save, Settings, Share2, X } from 'lucide-react';
+import {
+  discoverLocalModels,
+  exportMcpRules,
+  fetchSettings,
+  saveSettings,
+  testMcpEndpoint,
+  testPushWebhook,
+  type LocalModelDiscoveryResult,
+} from '../lib/apiClient';
+import { buildMcpClientConfigSnippet } from '../utils/mcpExportLogic';
 import type { PublicSettingsView } from '../utils/settingsLogic';
 
 interface LemonDesktopBridge {
@@ -44,6 +53,13 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
   const [deepseekKey, setDeepseekKey] = useState('');
   const [openaiKey, setOpenaiKey] = useState('');
   const [openrouterKey, setOpenrouterKey] = useState('');
+  const [pushWebhookUrl, setPushWebhookUrl] = useState('');
+  const [pushDailyTime, setPushDailyTime] = useState('');
+  const [actionWorkspaceDir, setActionWorkspaceDir] = useState('');
+  const [localDiscovery, setLocalDiscovery] = useState<LocalModelDiscoveryResult | null>(null);
+  const [discovering, setDiscovering] = useState(false);
+  const [testingPush, setTestingPush] = useState(false);
+  const [mcpStatus, setMcpStatus] = useState<string | null>(null);
 
   // Desktop controls
   const [autoLaunch, setAutoLaunch] = useState(false);
@@ -67,6 +83,8 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
         setPrimaryUrl(res.networkInfo?.primaryUrl || '');
         setGeminiModel(res.settings.geminiModel || 'gemini-helium');
         setOllamaUrl(res.settings.ollamaBaseUrl || '');
+        setPushDailyTime(res.settings.pushDailyTime || '');
+        setActionWorkspaceDir(res.settings.actionWorkspaceDir || '');
       })
       .catch((err) => setError(err instanceof Error ? err.message : '加载设置失败'));
 
@@ -103,6 +121,9 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
         DEEPSEEK_API_KEY: deepseekKey || undefined,
         OPENAI_API_KEY: openaiKey || undefined,
         OPENROUTER_API_KEY: openrouterKey || undefined,
+        PUSH_WEBHOOK_URL: pushWebhookUrl || undefined,
+        PUSH_DAILY_TIME: pushDailyTime,
+        ACTION_WORKSPACE_DIR: actionWorkspaceDir,
       });
       setView(res.settings);
       setGeminiKey('');
@@ -110,6 +131,7 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
       setDeepseekKey('');
       setOpenaiKey('');
       setOpenrouterKey('');
+      setPushWebhookUrl('');
 
       if (bridge) {
         await bridge.saveConfig({
@@ -213,7 +235,35 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
               </div>
 
               <div>
-                <label className="block text-xs text-slate-600 mb-1">本地 Ollama 地址（可选）</label>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label className="text-xs text-slate-600">本地 Ollama / LM Studio（免 Key）</label>
+                  <button
+                    type="button"
+                    disabled={discovering}
+                    onClick={async () => {
+                      setDiscovering(true);
+                      setError(null);
+                      try {
+                        const res = await discoverLocalModels();
+                        setLocalDiscovery(res);
+                        if (res.recommendedBaseUrl) {
+                          setOllamaUrl(res.recommendedBaseUrl);
+                          setNotice(`已探测到本机免费模型服务：${res.recommendedBaseUrl}（点击保存立即启用）`);
+                        } else {
+                          setNotice('暂未探测到运行中的 Ollama / LM Studio，如需免 Key 跑本地模型请先启动 Ollama。');
+                        }
+                      } catch (err) {
+                        setError(err instanceof Error ? err.message : '探测失败');
+                      } finally {
+                        setDiscovering(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-[#2563EB] hover:underline disabled:opacity-50"
+                  >
+                    <Radar className="w-3 h-3" />
+                    {discovering ? '探测中…' : '一键探测本机'}
+                  </button>
+                </div>
                 <input
                   type="text"
                   value={ollamaUrl}
@@ -221,6 +271,11 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
                   placeholder="http://127.0.0.1:11434"
                   className="w-full px-3 py-2 text-xs font-mono bg-[#F8FAFC] border border-slate-200 rounded-lg"
                 />
+                {localDiscovery && (
+                  <p className="text-[10px] text-slate-500 mt-1">
+                    Ollama: {localDiscovery.ollama.online ? `在线 (${localDiscovery.ollama.models.join(', ') || '无模型'})` : '离线'} · LM Studio: {localDiscovery.lmStudio.online ? `在线 (${localDiscovery.lmStudio.models.join(', ') || '无模型'})` : '离线'}
+                  </p>
+                )}
               </div>
 
               <div>
@@ -260,6 +315,136 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
                     className="w-full px-2.5 py-2 text-xs bg-[#F8FAFC] border border-slate-200 rounded-lg"
                   />
                 </div>
+              </div>
+            </div>
+          </section>
+
+          {/* Cross-Tool MCP Sharing & Proactive Webhook Push (v1.4.0) */}
+          <section className="pt-4 border-t border-slate-200 space-y-3">
+            <h3 className="text-xs font-semibold text-slate-700 flex items-center gap-1.5 uppercase tracking-wide">
+              <Share2 className="w-3.5 h-3.5 text-[#2563EB]" />
+              跨工具记忆共享（MCP Server & 规则导出）
+            </h3>
+            <div className="p-3.5 rounded-xl bg-[#F8FAFC] border border-slate-200 space-y-2.5">
+              <p className="text-[11px] text-slate-600">
+                标准 MCP 地址：<code className="font-mono text-slate-900 bg-white px-1.5 py-0.5 rounded border border-slate-200">{window.location.origin}/api/mcp</code>（Cursor / Claude Desktop / Antigravity 可直接共享 Lemon 记忆与技能）
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const snippet = buildMcpClientConfigSnippet(window.location.origin);
+                    await navigator.clipboard.writeText(snippet).catch(() => {});
+                    setNotice('已复制 MCP 客户端 JSON 配置到剪贴板');
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded-lg"
+                >
+                  <Copy className="w-3 h-3" />
+                  复制 MCP 配置
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      const res = await testMcpEndpoint();
+                      setMcpStatus(`正常 · 已暴露 ${res.toolCount} 个工具（${res.toolNames.join(', ')}）`);
+                    } catch (err) {
+                      setMcpStatus(`失败：${err instanceof Error ? err.message : '未知错误'}`);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 rounded-lg"
+                >
+                  测试 MCP
+                </button>
+                {(['cursorrules', 'claudemd'] as const).map((fmt) => (
+                  <button
+                    key={fmt}
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        const res = await exportMcpRules(fmt);
+                        const blob = new Blob([res.content], { type: res.mimeType });
+                        const url = URL.createObjectURL(blob);
+                        const a = document.createElement('a');
+                        a.href = url;
+                        a.download = res.filename;
+                        a.click();
+                        URL.revokeObjectURL(url);
+                        setNotice(`已导出 ${res.filename}（${res.memoryCount} 条记忆 · ${res.skillCount} 条技能）`);
+                      } catch (err) {
+                        setError(err instanceof Error ? err.message : '导出失败');
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium text-blue-700 bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-lg"
+                  >
+                    <Download className="w-3 h-3" />
+                    导出 {fmt === 'cursorrules' ? '.cursorrules' : 'CLAUDE.md'}
+                  </button>
+                ))}
+              </div>
+              {mcpStatus && <p className="text-[11px] text-slate-600">{mcpStatus}</p>}
+            </div>
+
+            <div className="pt-2 space-y-2.5">
+              <h3 className="text-xs font-semibold text-slate-700 flex items-center gap-1.5 uppercase tracking-wide">
+                <Bell className="w-3.5 h-3.5 text-[#2563EB]" />
+                定时主动推送（飞书 / 钉钉 / 企业微信 / Telegram）
+              </h3>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <div className="sm:col-span-2">
+                  <label className="flex items-center justify-between text-xs text-slate-600 mb-1">
+                    <span>群机器人 Webhook 地址</span>
+                    {view?.configured.PUSH_WEBHOOK_URL && <span className="text-emerald-600 font-medium">已配置</span>}
+                  </label>
+                  <input
+                    type="password"
+                    value={pushWebhookUrl}
+                    onChange={(e) => setPushWebhookUrl(e.target.value)}
+                    placeholder={view?.configured.PUSH_WEBHOOK_URL ? '留空保持原地址不变' : 'https://open.feishu.cn/...'}
+                    className="w-full px-3 py-2 text-xs bg-[#F8FAFC] border border-slate-200 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs text-slate-600 mb-1">每日简报时间</label>
+                  <div className="flex gap-1.5">
+                    <input
+                      type="text"
+                      value={pushDailyTime}
+                      onChange={(e) => setPushDailyTime(e.target.value)}
+                      placeholder="09:00"
+                      className="w-full px-2.5 py-2 text-xs font-mono bg-[#F8FAFC] border border-slate-200 rounded-lg"
+                    />
+                    <button
+                      type="button"
+                      disabled={testingPush}
+                      onClick={async () => {
+                        setTestingPush(true);
+                        setError(null);
+                        try {
+                          const res = await testPushWebhook({ webhookUrl: pushWebhookUrl || undefined });
+                          setNotice(`推送测试成功（通道：${res.channel}，HTTP ${res.status}）`);
+                        } catch (err) {
+                          setError(err instanceof Error ? err.message : '推送测试失败');
+                        } finally {
+                          setTestingPush(false);
+                        }
+                      }}
+                      className="px-2.5 py-2 text-[11px] font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-lg whitespace-nowrap disabled:opacity-50"
+                    >
+                      测试
+                    </button>
+                  </div>
+                </div>
+              </div>
+              <div>
+                <label className="block text-xs text-slate-600 mb-1">沙箱工作目录（可选，留空默认使用 data/workbench）</label>
+                <input
+                  type="text"
+                  value={actionWorkspaceDir}
+                  onChange={(e) => setActionWorkspaceDir(e.target.value)}
+                  placeholder="留空则隔离在应用数据目录 data/workbench 下"
+                  className="w-full px-3 py-2 text-xs font-mono bg-[#F8FAFC] border border-slate-200 rounded-lg"
+                />
               </div>
             </div>
           </section>

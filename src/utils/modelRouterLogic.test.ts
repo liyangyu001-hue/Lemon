@@ -61,3 +61,12 @@ test('extractJsonObject parses markdown-fenced JSON and noisy wrappers', () => {
 
   assert.equal(extractJsonObject('完全不是 JSON 的文本'), null);
 });
+
+test('extractJsonObject parses JSON strings containing nested markdown code fences', () => {
+  const nested =
+    '```json\n{"proposalDraft":"## 报价\\n提案正文","codeDraft":"```python\\nprint(123)\\n```"}\n```';
+  const parsed = extractJsonObject<{ proposalDraft: string; codeDraft: string }>(nested);
+  assert.ok(parsed);
+  assert.equal(parsed.proposalDraft, '## 报价\n提案正文');
+  assert.equal(parsed.codeDraft, '```python\nprint(123)\n```');
+});

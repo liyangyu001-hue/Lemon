@@ -53,3 +53,20 @@ test('buildPublicSettingsView masks secrets and never returns raw keys', () => {
   assert.ok(!JSON.stringify(view).includes('AIzaSyABCDEF9999'));
   assert.ok(!JSON.stringify(view).includes('KASTUDIO'));
 });
+
+test('PUSH_WEBHOOK_URL is masked as a secret and preserved on empty patch', () => {
+  const hook = 'https://open.feishu.cn/open-apis/bot/v2/hook/secret-token-1234';
+  const merged = mergeRuntimeSettings(
+    { ...EMPTY_RUNTIME_SETTINGS, PUSH_WEBHOOK_URL: hook, PUSH_DAILY_TIME: '09:00' },
+    { PUSH_WEBHOOK_URL: '', PUSH_DAILY_TIME: '08:30', ACTION_WORKSPACE_DIR: 'E:/LemonBox' }
+  );
+  assert.equal(merged.PUSH_WEBHOOK_URL, hook);
+  assert.equal(merged.PUSH_DAILY_TIME, '08:30');
+  assert.equal(merged.ACTION_WORKSPACE_DIR, 'E:/LemonBox');
+
+  const view = buildPublicSettingsView(merged);
+  assert.equal(view.configured.PUSH_WEBHOOK_URL, true);
+  assert.equal(view.pushDailyTime, '08:30');
+  assert.equal(view.actionWorkspaceDir, 'E:/LemonBox');
+  assert.ok(!JSON.stringify(view).includes('secret-token-1234'));
+});

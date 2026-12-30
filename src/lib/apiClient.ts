@@ -995,3 +995,129 @@ export async function promotePlazaPostToSkill(params: {
   return postJson('/api/plaza/promote-skill', params);
 }
 
+// --- v1.4.0 Practical Upgrades API ---
+export interface LocalModelDiscoveryResult {
+  ollama: { online: boolean; url: string; models: string[] };
+  lmStudio: { online: boolean; url: string; models: string[] };
+  recommendedBaseUrl: string;
+  installHint: string;
+}
+
+export async function discoverLocalModels(): Promise<LocalModelDiscoveryResult> {
+  const res = await fetch('/api/hive/discover-local');
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `本地模型探测失败（HTTP ${res.status}）`);
+  return data;
+}
+
+export async function exportMcpRules(
+  format: 'cursorrules' | 'claudemd' | 'json'
+): Promise<{
+  filename: string;
+  mimeType: string;
+  content: string;
+  agentCount: number;
+  memoryCount: number;
+  skillCount: number;
+}> {
+  const res = await fetch(`/api/mcp/export?format=${encodeURIComponent(format)}`);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `导出失败（HTTP ${res.status}）`);
+  return data;
+}
+
+export async function testMcpEndpoint(): Promise<{ toolCount: number; toolNames: string[] }> {
+  const res = await fetch('/api/mcp', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    result?: { tools?: Array<{ name: string }> };
+    error?: { message?: string };
+  };
+  if (!res.ok || data.error) {
+    throw new Error(data.error?.message || `MCP 探测失败（HTTP ${res.status}）`);
+  }
+  const tools = data.result?.tools || [];
+  return { toolCount: tools.length, toolNames: tools.map((t) => t.name) };
+}
+
+export async function distillAgentSkill(
+  agentId: string,
+  payload: { content: string; sourceHint?: string }
+): Promise<{ skill: AgentSkillItem; totalSkills: number }> {
+  return postJson(`/api/agent-spaces/${encodeURIComponent(agentId)}/distill-skill`, payload);
+}
+
+export interface ActionProposalsResponse {
+  workspaceRoot: string;
+  proposals: import('../utils/actionSandboxLogic').ActionProposal[];
+}
+
+export async function fetchActionProposals(): Promise<ActionProposalsResponse> {
+  const res = await fetch('/api/actions');
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `获取沙箱草案失败（HTTP ${res.status}）`);
+  return data;
+}
+
+export async function proposeSandboxAction(payload: {
+  kind: 'write_file' | 'run_command';
+  title?: string;
+  rationale?: string;
+  agentId?: string;
+  agentName?: string;
+  relativePath?: string;
+  content?: string;
+  command?: string;
+}): Promise<ActionProposalsResponse & { proposal: import('../utils/actionSandboxLogic').ActionProposal }> {
+  return postJson('/api/actions/propose', payload);
+}
+
+export async function planSandboxActions(payload: {
+  goal: string;
+  agentName?: string;
+}): Promise<
+  ActionProposalsResponse & {
+    created: import('../utils/actionSandboxLogic').ActionProposal[];
+    skipped: string[];
+  }
+> {
+  return postJson('/api/actions/plan', payload);
+}
+
+export async function approveSandboxAction(
+  id: string
+): Promise<ActionProposalsResponse & { proposal: import('../utils/actionSandboxLogic').ActionProposal }> {
+  return postJson(`/api/actions/${encodeURIComponent(id)}/approve`, {});
+}
+
+export async function rejectSandboxAction(
+  id: string
+): Promise<ActionProposalsResponse & { proposal: import('../utils/actionSandboxLogic').ActionProposal }> {
+  return postJson(`/api/actions/${encodeURIComponent(id)}/reject`, {});
+}
+
+export async function deleteSandboxAction(id: string): Promise<ActionProposalsResponse> {
+  const res = await fetch(`/api/actions/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `删除草案失败（HTTP ${res.status}）`);
+  return data;
+}
+
+export async function testPushWebhook(payload: {
+  webhookUrl?: string;
+  dryRun?: boolean;
+}): Promise<{ ok: boolean; channel: string; dryRun: boolean; status?: number; payload: Record<string, unknown> }> {
+  return postJson('/api/push/test', payload);
+}
+
+export async function sendDailyBriefPush(payload?: {
+  webhookUrl?: string;
+  dryRun?: boolean;
+}): Promise<{ ok: boolean; channel: string; dryRun: boolean; status?: number; payload: Record<string, unknown> }> {
+  return postJson('/api/push/daily-brief', payload || {});
+}
+
+

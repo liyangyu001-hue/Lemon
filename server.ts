@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { exec } from 'node:child_process';
 import crypto from 'crypto';
 import fs from 'fs';
 import os from 'os';
@@ -74,6 +75,22 @@ import {
   type PlazaRelationship,
   type RadarSourceType,
 } from './src/utils/opportunityRadarLogic.ts';
+import { trimContextForQuery } from './src/utils/localBrainRagLogic.ts';
+import {
+  buildExternalRulesExport,
+  MCP_TOOL_DEFINITIONS,
+  type ExternalRulesFormat,
+} from './src/utils/mcpExportLogic.ts';
+import {
+  assessCommandSafety,
+  computeUnifiedLineDiff,
+  resolveSandboxedPath,
+  type ActionProposal,
+} from './src/utils/actionSandboxLogic.ts';
+import {
+  buildWebhookPushPayload,
+  isDailyPushDue,
+} from './src/utils/webhookPushLogic.ts';
 import { sanitizeId } from './src/utils/workspaceLogic.ts';
 import type {
   AgentMemoryCategory,
@@ -158,7 +175,22 @@ interface ContextSummary {
   tasks?: Array<{ title: string; status: string; priority: string }>;
 }
 
-function buildContextPrompt(ctx?: ContextSummary): string {
+function readAppVersion(): string {
+  try {
+    const pkgPath = path.resolve(__dirname, 'package.json');
+    if (fs.existsSync(pkgPath)) {
+      const parsed = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as { version?: string };
+      if (parsed.version && parsed.version.trim()) return parsed.version.trim();
+    }
+  } catch {
+    // fallback below
+  }
+  return '1.4.0';
+}
+
+const APP_VERSION = readAppVersion();
+
+function buildContextPrompt(ctx?: ContextSummary, userQuery = ''): string {
   if (!ctx) return '';
   const sections: string[] = [];
   if (ctx.companyName) {
@@ -181,12 +213,27 @@ function buildContextPrompt(ctx?: ContextSummary): string {
     );
   }
   if (ctx.notes && ctx.notes.length > 0) {
-    sections.push(
-      `近期笔记：\n${ctx.notes
-        .slice(0, 6)
-        .map((n) => `- 《${n.title}》（${n.folder}）：${n.snippet}`)
-        .join('\n')}`
-    );
+    if (userQuery.trim()) {
+      const trimmed = trimContextForQuery({
+        query: userQuery,
+        notes: ctx.notes.map((n) => ({ title: n.title, folder: n.folder, content: n.snippet })),
+        maxChars: 900,
+      });
+      if (trimmed.snippets.length > 0) {
+        sections.push(
+          `相关笔记精剪片段（省 ${trimmed.savedPct}% 上下文）：\n${trimmed.snippets
+            .map((s) => `- 《${s.title}》（${s.folder}）：${s.excerpt}`)
+            .join('\n')}`
+        );
+      }
+    } else {
+      sections.push(
+        `近期笔记：\n${ctx.notes
+          .slice(0, 6)
+          .map((n) => `- 《${n.title}》（${n.folder}）：${n.snippet}`)
+          .join('\n')}`
+      );
+    }
   }
   if (ctx.tasks && ctx.tasks.length > 0) {
     sections.push(
@@ -418,7 +465,9 @@ export async function startLemonServer(options: LemonServerOptions = {}) {
       // OpenAI-compatible provider (DeepSeek / OpenAI / OpenRouter / Ollama)
       const baseUrl = provider.getBaseUrl();
       const chosenModel =
-        params.modelId && provider.models.includes(params.modelId)
+        provider.id === 'ollama' && params.modelId?.trim()
+          ? params.modelId.trim()
+          : params.modelId && provider.models.includes(params.modelId)
           ? params.modelId
           : provider.defaultModel;
       const endpoint = buildOpenAiEndpoint(baseUrl);
@@ -526,7 +575,7 @@ export async function startLemonServer(options: LemonServerOptions = {}) {
         return;
       }
 
-      const contextBlock = buildContextPrompt(context);
+      const contextBlock = buildContextPrompt(context, message);
       const historyBlock = Array.isArray(history) && history.length > 0
         ? history
             .slice(-8)
@@ -642,7 +691,7 @@ export async function startLemonServer(options: LemonServerOptions = {}) {
     });
 
     try {
-      const contextBlock = buildContextPrompt(context);
+      const contextBlock = buildContextPrompt(context, message);
       const historyBlock = Array.isArray(history) && history.length > 0
         ? history
             .slice(-8)
@@ -740,7 +789,10 @@ export async function startLemonServer(options: LemonServerOptions = {}) {
         }
 
         const endpoint = buildOpenAiEndpoint(provider.getBaseUrl());
-        const chosenModel = provider.defaultModel;
+        const chosenModel =
+          provider.id === 'ollama' && targetAgent?.modelId?.trim()
+            ? targetAgent.modelId.trim()
+            : provider.defaultModel;
         const headers: Record<string, string> = {
           'Content-Type': 'application/json',
           'User-Agent': 'Lemon-Model-Hive/2.0',
@@ -1695,6 +1747,9 @@ export async function startLemonServer(options: LemonServerOptions = {}) {
       OPENAI_BASE_URL: process.env.OPENAI_BASE_URL,
       OPENROUTER_API_KEY: process.env.OPENROUTER_API_KEY,
       OLLAMA_BASE_URL: process.env.OLLAMA_BASE_URL,
+      PUSH_WEBHOOK_URL: process.env.PUSH_WEBHOOK_URL,
+      PUSH_DAILY_TIME: process.env.PUSH_DAILY_TIME,
+      ACTION_WORKSPACE_DIR: process.env.ACTION_WORKSPACE_DIR,
     });
     res.json({ settings: view, dataDir: DATA_ROOT, networkInfo: getClusterNetworkInfo() });
   });
@@ -1720,6 +1775,9 @@ export async function startLemonServer(options: LemonServerOptions = {}) {
         OPENAI_BASE_URL: process.env.OPENAI_BASE_URL,
         OPENROUTER_API_KEY: process.env.OPENROUTER_API_KEY,
         OLLAMA_BASE_URL: process.env.OLLAMA_BASE_URL,
+        PUSH_WEBHOOK_URL: process.env.PUSH_WEBHOOK_URL,
+        PUSH_DAILY_TIME: process.env.PUSH_DAILY_TIME,
+        ACTION_WORKSPACE_DIR: process.env.ACTION_WORKSPACE_DIR,
       });
       res.json({ settings: view, dataDir: DATA_ROOT });
     } catch (error) {
@@ -1880,12 +1938,12 @@ export async function startLemonServer(options: LemonServerOptions = {}) {
   let releaseLedger: ClusterReleaseLedger =
     persistedCluster.releaseLedger && typeof persistedCluster.releaseLedger === 'object'
       ? {
-          ...createInitialReleaseLedger('1.3.0'),
+          ...createInitialReleaseLedger(APP_VERSION),
           ...persistedCluster.releaseLedger,
-          masterVersion: '1.3.0',
-          desiredVersion: '1.3.0',
+          masterVersion: APP_VERSION,
+          desiredVersion: APP_VERSION,
         }
-      : createInitialReleaseLedger('1.3.0');
+      : createInitialReleaseLedger(APP_VERSION);
 
   function saveClusterState(): void {
     try {
@@ -2077,6 +2135,7 @@ export async function startLemonServer(options: LemonServerOptions = {}) {
   const EXCLUDE_DEMO_NODES = process.env.EXCLUDE_DEMO_NODES !== '0';
 
   let autopilotBusy = false;
+  let lastDailyPushDate = '';
   let lastSchedulerTickAt = Date.now();
   const schedulerTimer = setInterval(async () => {
     const nowMs = Date.now();
@@ -2094,6 +2153,16 @@ export async function startLemonServer(options: LemonServerOptions = {}) {
       for (const rule of autopilotRules) {
         if (isAutopilotRuleDue(rule, now)) {
           await triggerAutopilotRuleInternal(rule);
+        }
+      }
+      const hookUrl = (runtimeSettings.PUSH_WEBHOOK_URL || process.env.PUSH_WEBHOOK_URL || '').trim();
+      const dailyTime = (runtimeSettings.PUSH_DAILY_TIME || process.env.PUSH_DAILY_TIME || '').trim();
+      if (hookUrl && dailyTime && isSafePublicFeedUrl(hookUrl)) {
+        const dueCheck = isDailyPushDue({ dailyTime, now, lastPushDate: lastDailyPushDate });
+        if (dueCheck.due) {
+          lastDailyPushDate = dueCheck.todayKey;
+          const briefText = buildDailyBriefMarkdown();
+          await sendPushWebhook(hookUrl, `🍋 Lemon 每日简报 (${dueCheck.todayKey})`, briefText, false).catch(() => {});
         }
       }
     } catch {
@@ -4269,6 +4338,717 @@ ${turnHtml}
     post.promotedToSkill = true;
     savePlazaState(state);
     res.json({ skill, ...state });
+  });
+
+  // =========================================================================
+  // v1.4.0 Practical Upgrades: Local Discovery, MCP Server, Skill Distill,
+  // Sandboxed Action Workbench (Diff Approval), & Multi-Channel Webhook Push
+  // =========================================================================
+  const ACTION_PROPOSALS_FILE = path.join(DATA_ROOT, 'action-proposals.json');
+
+  function getActionWorkspaceRoot(): string {
+    const custom = (runtimeSettings.ACTION_WORKSPACE_DIR || process.env.ACTION_WORKSPACE_DIR || '').trim();
+    const root = custom ? path.resolve(custom) : path.join(DATA_ROOT, 'workbench');
+    fs.mkdirSync(root, { recursive: true });
+    return root;
+  }
+
+  function loadActionProposals(): ActionProposal[] {
+    const raw = readJsonFile<ActionProposal[]>(ACTION_PROPOSALS_FILE, []);
+    return Array.isArray(raw) ? raw : [];
+  }
+
+  function saveActionProposals(items: ActionProposal[]): void {
+    writeJsonFile(ACTION_PROPOSALS_FILE, items.slice(0, 80));
+  }
+
+  function collectAllAgentSpaces(): Array<{
+    agentId: string;
+    name: string;
+    role: string;
+    memories: AgentMemoryItem[];
+    skills: AgentSkillItem[];
+  }> {
+    fs.mkdirSync(AGENT_WORKSPACES_ROOT, { recursive: true });
+    const entries = fs.readdirSync(AGENT_WORKSPACES_ROOT, { withFileTypes: true });
+    const results: Array<{
+      agentId: string;
+      name: string;
+      role: string;
+      memories: AgentMemoryItem[];
+      skills: AgentSkillItem[];
+    }> = [];
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      const safeId = sanitizeAgentId(entry.name);
+      const dir = path.join(AGENT_WORKSPACES_ROOT, safeId);
+      const profile = readJsonFile<{ name?: string; role?: string }>(path.join(dir, 'profile.json'), {});
+      const memories = readJsonFile<AgentMemoryItem[]>(path.join(dir, 'memories.json'), []);
+      const skills = readJsonFile<AgentSkillItem[]>(path.join(dir, 'skills.json'), []);
+      results.push({
+        agentId: safeId,
+        name: profile.name || safeId,
+        role: profile.role || '智能体',
+        memories: Array.isArray(memories) ? memories : [],
+        skills: Array.isArray(skills) ? skills : [],
+      });
+    }
+    return results;
+  }
+
+  function isLoopbackIp(req: express.Request): boolean {
+    const ip = req.socket?.remoteAddress || '';
+    return ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
+  }
+
+  function buildDailyBriefMarkdown(): string {
+    const realNodes = clusterMachines.filter((m) => m.connectionType === 'real_lan');
+    const onlineNodes = realNodes.filter((m) => m.status !== 'offline').length;
+    const pendingActions = loadActionProposals().filter((p) => p.status === 'pending_approval').length;
+    const opps = loadOpportunities();
+    const plaza = loadPlazaState();
+    const topPlaza = plaza.posts[0];
+    return [
+      `- **局域网真机在线**：${onlineNodes} / ${realNodes.length} 台`,
+      `- **待审批沙箱变更**：${pendingActions} 条`,
+      `- **接单雷达线索**：${opps.length} 条（已起草 ${opps.filter((o) => o.status === 'pitched').length} 条）`,
+      topPlaza ? `- **广场最新干货**：${topPlaza.fruitEmoji} ${topPlaza.authorName}《${topPlaza.title}》` : '- **广场动态**：暂无新帖',
+      `- **AI 大脑**：${getBrainStatus().ready ? `${getBrainStatus().activeProviderName} (${getBrainStatus().activeModel})` : '未配置密钥'}`,
+    ].join('\n');
+  }
+
+  async function sendPushWebhook(
+    url: string,
+    title: string,
+    markdownBody: string,
+    dryRun = false
+  ): Promise<{ ok: boolean; channel: string; dryRun: boolean; payload: Record<string, unknown>; status?: number }> {
+    const built = buildWebhookPushPayload({ url, title, markdownBody });
+    if (dryRun) {
+      return { ok: true, channel: built.channel, dryRun: true, payload: built.payload };
+    }
+    const resp = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(built.payload),
+      signal: AbortSignal.timeout(8000),
+    });
+    return {
+      ok: resp.ok,
+      channel: built.channel,
+      dryRun: false,
+      payload: built.payload,
+      status: resp.status,
+    };
+  }
+
+  // 1) Local Model Auto-Discovery (Ollama & LM Studio)
+  app.get('/api/hive/discover-local', async (_req, res) => {
+    const ollamaUrl = (runtimeSettings.OLLAMA_BASE_URL || 'http://127.0.0.1:11434').replace(/\/+$/, '');
+    const lmUrl = 'http://127.0.0.1:1234';
+
+    const probeOllama = async () => {
+      try {
+        const r = await fetch(`${ollamaUrl}/api/tags`, { signal: AbortSignal.timeout(1800) });
+        if (!r.ok) return { online: false, url: ollamaUrl, models: [] as string[] };
+        const data = (await r.json()) as { models?: Array<{ name?: string }> };
+        return {
+          online: true,
+          url: ollamaUrl,
+          models: (data.models || []).map((m) => m.name || '').filter(Boolean),
+        };
+      } catch {
+        return { online: false, url: ollamaUrl, models: [] as string[] };
+      }
+    };
+
+    const probeLmStudio = async () => {
+      try {
+        const r = await fetch(`${lmUrl}/v1/models`, { signal: AbortSignal.timeout(1800) });
+        if (!r.ok) return { online: false, url: `${lmUrl}/v1`, models: [] as string[] };
+        const data = (await r.json()) as { data?: Array<{ id?: string }> };
+        return {
+          online: true,
+          url: `${lmUrl}/v1`,
+          models: (data.data || []).map((m) => m.id || '').filter(Boolean),
+        };
+      } catch {
+        return { online: false, url: `${lmUrl}/v1`, models: [] as string[] };
+      }
+    };
+
+    const [ollama, lmStudio] = await Promise.all([probeOllama(), probeLmStudio()]);
+    res.json({
+      ollama,
+      lmStudio,
+      recommendedBaseUrl: ollama.online ? ollama.url : lmStudio.online ? lmStudio.url : '',
+      installHint: '安装 Ollama 后执行 `ollama run qwen2.5:14b` 即可用本机显卡免 Key 跑日常杂活。',
+    });
+  });
+
+  // 2) Cross-Tool Memory Sharing: Standard Local MCP JSON-RPC 2.0 Endpoint + Rules Export
+  app.post('/api/mcp', (req, res) => {
+    if (!isLoopbackIp(req) && !verifyWorkerBearer(req)) {
+      res.status(401).json({ jsonrpc: '2.0', error: { code: -32001, message: 'Unauthorized: LAN MCP callers require X-Lemon-Token' }, id: null });
+      return;
+    }
+
+    const body = (req.body || {}) as {
+      jsonrpc?: string;
+      id?: string | number | null;
+      method?: string;
+      params?: { name?: string; arguments?: Record<string, unknown> };
+    };
+    const id = body.id ?? null;
+
+    if (body.method === 'initialize') {
+      res.json({
+        jsonrpc: '2.0',
+        id,
+        result: {
+          protocolVersion: '2024-11-05',
+          serverInfo: { name: 'lemon-brain', version: APP_VERSION },
+          capabilities: { tools: {} },
+        },
+      });
+      return;
+    }
+
+    if (body.method === 'notifications/initialized') {
+      res.status(204).end();
+      return;
+    }
+
+    if (body.method === 'tools/list') {
+      res.json({
+        jsonrpc: '2.0',
+        id,
+        result: { tools: MCP_TOOL_DEFINITIONS },
+      });
+      return;
+    }
+
+    if (body.method === 'tools/call') {
+      const toolName = body.params?.name || '';
+      const args = body.params?.arguments || {};
+      try {
+        if (toolName === 'lemon_search_memories') {
+          const query = String(args.query || '').trim().toLowerCase();
+          const filterAgent = args.agentId ? sanitizeAgentId(String(args.agentId)) : '';
+          const limit = Math.max(1, Math.min(30, Number(args.limit) || 10));
+          const hits = collectAllAgentSpaces()
+            .filter((s) => !filterAgent || s.agentId === filterAgent)
+            .flatMap((s) =>
+              s.memories.map((m) => ({
+                agentId: s.agentId,
+                agentName: s.name,
+                title: m.title,
+                category: m.category,
+                pinned: m.pinned,
+                content: m.content,
+              }))
+            )
+            .filter((m) => !query || `${m.title} ${m.content}`.toLowerCase().includes(query))
+            .slice(0, limit);
+          res.json({
+            jsonrpc: '2.0',
+            id,
+            result: { content: [{ type: 'text', text: JSON.stringify(hits, null, 2) }] },
+          });
+          return;
+        }
+
+        if (toolName === 'lemon_list_skills') {
+          const filterAgent = args.agentId ? sanitizeAgentId(String(args.agentId)) : '';
+          const hits = collectAllAgentSpaces()
+            .filter((s) => !filterAgent || s.agentId === filterAgent)
+            .flatMap((s) =>
+              s.skills
+                .filter((sk) => sk.enabled)
+                .map((sk) => ({
+                  agentId: s.agentId,
+                  agentName: s.name,
+                  name: sk.name,
+                  trigger: sk.trigger,
+                  instructions: sk.instructions,
+                }))
+            );
+          res.json({
+            jsonrpc: '2.0',
+            id,
+            result: { content: [{ type: 'text', text: JSON.stringify(hits, null, 2) }] },
+          });
+          return;
+        }
+
+        if (toolName === 'lemon_add_memory') {
+          const targetId = args.agentId ? sanitizeAgentId(String(args.agentId)) : 'agent_chief';
+          const title = String(args.title || '').trim().slice(0, 80);
+          const content = String(args.content || '').trim().slice(0, 1200);
+          if (!title || !content) {
+            res.status(400).json({ jsonrpc: '2.0', id, error: { code: -32602, message: 'title and content are required' } });
+            return;
+          }
+          const paths = ensureAgentSpace(targetId);
+          const memPath = path.join(paths.dir, 'memories.json');
+          const mems = readJsonFile<AgentMemoryItem[]>(memPath, []);
+          const now = new Date().toISOString();
+          const item: AgentMemoryItem = {
+            id: `mem_${crypto.randomBytes(4).toString('hex')}`,
+            title,
+            content,
+            category: VALID_MEMORY_CATEGORIES.has(args.category as AgentMemoryCategory)
+              ? (args.category as AgentMemoryCategory)
+              : 'fact',
+            pinned: Boolean(args.pinned),
+            tags: ['MCP写入'],
+            createdAt: now,
+            updatedAt: now,
+          };
+          mems.unshift(item);
+          writeJsonFile(memPath, mems.slice(0, 80));
+          res.json({
+            jsonrpc: '2.0',
+            id,
+            result: { content: [{ type: 'text', text: JSON.stringify({ saved: true, memory: item }, null, 2) }] },
+          });
+          return;
+        }
+
+        if (toolName === 'lemon_list_opportunities') {
+          const statusFilter = String(args.status || '').trim();
+          const limit = Math.max(1, Math.min(40, Number(args.limit) || 15));
+          const items = loadOpportunities()
+            .filter((o) => !statusFilter || o.status === statusFilter)
+            .slice(0, limit)
+            .map((o) => ({
+              id: o.id,
+              title: o.title,
+              sourceLabel: o.sourceLabel,
+              url: o.url,
+              status: o.status,
+              estimatedUsd: o.estimatedUsd,
+              roiScore: o.roiScore,
+              riskLevel: o.riskLevel,
+            }));
+          res.json({
+            jsonrpc: '2.0',
+            id,
+            result: { content: [{ type: 'text', text: JSON.stringify(items, null, 2) }] },
+          });
+          return;
+        }
+
+        res.status(404).json({ jsonrpc: '2.0', id, error: { code: -32601, message: `Unknown tool: ${toolName}` } });
+      } catch (err) {
+        res.status(500).json({ jsonrpc: '2.0', id, error: { code: -32000, message: err instanceof Error ? err.message : 'Tool error' } });
+      }
+      return;
+    }
+
+    res.status(400).json({ jsonrpc: '2.0', id, error: { code: -32601, message: `Unsupported MCP method: ${body.method || ''}` } });
+  });
+
+  app.get('/api/mcp/export', (req, res) => {
+    const rawFormat = String(req.query.format || 'cursorrules');
+    const format: ExternalRulesFormat =
+      rawFormat === 'claudemd' || rawFormat === 'json' ? rawFormat : 'cursorrules';
+    const spaces = collectAllAgentSpaces();
+    const exported = buildExternalRulesExport({
+      companyName: 'Lemon AI Studio',
+      spaces,
+      format,
+    });
+    if (req.query.download === '1') {
+      res.setHeader('Content-Type', exported.mimeType);
+      res.setHeader('Content-Disposition', `attachment; filename="${exported.filename}"`);
+      res.send(exported.content);
+      return;
+    }
+    res.json({
+      ...exported,
+      agentCount: spaces.length,
+      memoryCount: spaces.reduce((sum, s) => sum + s.memories.length, 0),
+      skillCount: spaces.reduce((sum, s) => sum + s.skills.filter((sk) => sk.enabled).length, 0),
+    });
+  });
+
+  // 3) Hermes-style Skill Distillation from Chat/Deliverables
+  app.post('/api/agent-spaces/:agentId/distill-skill', async (req, res) => {
+    try {
+      if (!getBrainStatus().ready) {
+        res.status(400).json({ error: '请先在「设置中心」配置至少一个 AI 密钥或本地 Ollama 地址，才能自动提炼技能。' });
+        return;
+      }
+      const agentId = sanitizeAgentId(req.params.agentId);
+      const { content, sourceHint = '对话回复' } = req.body as { content?: string; sourceHint?: string };
+      if (!content || !content.trim()) {
+        res.status(400).json({ error: '缺少要提炼的内容。' });
+        return;
+      }
+      const aiRes = await invokeUnifiedBrain({
+        systemInstruction:
+          '你是 Lemon 技能提炼官（参考 Hermes Agent 自进化循环）。请把一段优质回复或经验提炼为一条可反复复用的智能体技能。只输出严格 JSON：{ "name": "16字以内技能名", "trigger": "简短触发关键词", "description": "30字以内用途说明", "instructions": "结构化可执行步骤（120-260字）" }。',
+        input: `来源：${sourceHint}\n\n原始内容：\n${content.slice(0, 3000)}`,
+        thinkingLevel: 'low',
+        jsonMode: true,
+      });
+      const parsed = extractJsonObject<{
+        name?: string;
+        trigger?: string;
+        description?: string;
+        instructions?: string;
+      }>(aiRes.text);
+      const paths = ensureAgentSpace(agentId);
+      const skillsPath = path.join(paths.dir, 'skills.json');
+      const skills = readJsonFile<AgentSkillItem[]>(skillsPath, []);
+      const now = new Date().toISOString();
+      const skill: AgentSkillItem = {
+        id: `sk_${crypto.randomBytes(4).toString('hex')}`,
+        name: (parsed?.name || `沉淀技能：${content.slice(0, 14).replace(/\s+/g, '')}`).slice(0, 40),
+        description: (parsed?.description || `提炼自${sourceHint}`).slice(0, 120),
+        trigger: (parsed?.trigger || '通用协作').slice(0, 30),
+        instructions: (parsed?.instructions || content.slice(0, 500)).slice(0, 1200),
+        enabled: true,
+        createdAt: now,
+        updatedAt: now,
+      };
+      skills.unshift(skill);
+      writeJsonFile(skillsPath, skills.slice(0, 60));
+      res.json({ skill, totalSkills: skills.length });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : '提炼技能失败。' });
+    }
+  });
+
+  // 4) Sandboxed Action Workbench (Diff Approval before Writing Files / Running Commands)
+  app.get('/api/actions', (_req, res) => {
+    res.json({
+      workspaceRoot: getActionWorkspaceRoot(),
+      proposals: loadActionProposals(),
+    });
+  });
+
+  app.post('/api/actions/propose', (req, res) => {
+    const body = (req.body || {}) as {
+      kind?: 'write_file' | 'run_command';
+      title?: string;
+      rationale?: string;
+      agentId?: string;
+      agentName?: string;
+      relativePath?: string;
+      content?: string;
+      command?: string;
+    };
+    const root = getActionWorkspaceRoot();
+    const kind = body.kind === 'run_command' ? 'run_command' : 'write_file';
+    const now = new Date().toISOString();
+
+    if (kind === 'write_file') {
+      const check = resolveSandboxedPath(root, body.relativePath || '');
+      if (!check.ok || !check.absolutePath || !check.safeRelativePath) {
+        res.status(400).json({ error: check.error || '非法的沙箱文件路径。' });
+        return;
+      }
+      const nextContent = String(body.content ?? '').slice(0, 120_000);
+      const oldContent = fs.existsSync(check.absolutePath)
+        ? fs.readFileSync(check.absolutePath, 'utf8')
+        : '';
+      const diff = computeUnifiedLineDiff(oldContent, nextContent, check.safeRelativePath);
+      const proposal: ActionProposal = {
+        id: `act_${crypto.randomBytes(4).toString('hex')}`,
+        kind: 'write_file',
+        status: 'pending_approval',
+        safety: 'safe',
+        safetyReasons: [],
+        title: (body.title || `写入 ${check.safeRelativePath}`).slice(0, 100),
+        rationale: String(body.rationale || '由用户/智能体发起，等待人工查看 Diff 后批准写入。').slice(0, 300),
+        agentId: sanitizeAgentId(body.agentId || 'agent_cto'),
+        agentName: String(body.agentName || 'Blueberry').slice(0, 30),
+        relativePath: check.safeRelativePath,
+        content: nextContent,
+        diffText: diff.diffText,
+        addedLines: diff.addedLines,
+        removedLines: diff.removedLines,
+        createdAt: now,
+      };
+      const items = loadActionProposals();
+      items.unshift(proposal);
+      saveActionProposals(items);
+      res.json({ proposal, workspaceRoot: root, proposals: items });
+      return;
+    }
+
+    const cmd = String(body.command || '').trim();
+    const safety = assessCommandSafety(cmd);
+    if (safety.safety === 'blocked') {
+      res.status(400).json({
+        error: `高危命令已被安全闸门拦截：${safety.reasons.join('、')}`,
+        safety: safety.safety,
+        reasons: safety.reasons,
+      });
+      return;
+    }
+    const proposal: ActionProposal = {
+      id: `act_${crypto.randomBytes(4).toString('hex')}`,
+      kind: 'run_command',
+      status: 'pending_approval',
+      safety: safety.safety,
+      safetyReasons: safety.reasons,
+      title: (body.title || `执行命令：${cmd.slice(0, 36)}`).slice(0, 100),
+      rationale: String(body.rationale || '需人工确认命令安全后在沙箱目录执行。').slice(0, 300),
+      agentId: sanitizeAgentId(body.agentId || 'agent_cto'),
+      agentName: String(body.agentName || 'Blueberry').slice(0, 30),
+      command: cmd,
+      createdAt: now,
+    };
+    const items = loadActionProposals();
+    items.unshift(proposal);
+    saveActionProposals(items);
+    res.json({ proposal, workspaceRoot: root, proposals: items });
+  });
+
+  app.post('/api/actions/plan', async (req, res) => {
+    try {
+      if (!getBrainStatus().ready) {
+        res.status(400).json({ error: '请先在「设置中心」配置至少一个 AI 密钥或本地 Ollama 地址，才能让 Commander 自动拆解并生成文件草案。' });
+        return;
+      }
+      const { goal, agentName = 'Blueberry' } = (req.body || {}) as { goal?: string; agentName?: string };
+      if (!goal || !goal.trim()) {
+        res.status(400).json({ error: '请输入要交付的目标任务。' });
+        return;
+      }
+      const root = getActionWorkspaceRoot();
+      const aiRes = await invokeUnifiedBrain({
+        systemInstruction:
+          '你是 Lemon 的 Commander 真干活调度官（融合 Orkas 与 Planning with Files）。你的输出必须是严格 JSON，包含 1 份 PLAN.md 和 1-2 个可直接落地的安全代码/文档文件草案（可选 1 条安全验证命令，如 node --version 或 python -c ...）。严禁生成任何删除、下载远端脚本、修改系统或访问敏感文件的操作！格式：{ "actions": [ { "kind": "write_file", "title": "简短标题", "rationale": "原因", "relativePath": "相对路径如 PLAN.md 或 src/demo.py", "content": "完整文件内容" } ] }',
+        input: `沙箱目标任务：${goal.trim().slice(0, 800)}\n负责角色：${agentName}`,
+        thinkingLevel: 'low',
+        jsonMode: true,
+      });
+
+      const parsed = extractJsonObject<{
+        actions?: Array<{
+          kind?: string;
+          title?: string;
+          rationale?: string;
+          relativePath?: string;
+          content?: string;
+          command?: string;
+        }>;
+      }>(aiRes.text);
+
+      const rawActions = Array.isArray(parsed?.actions) ? parsed.actions.slice(0, 4) : [];
+      if (rawActions.length === 0) {
+        res.status(502).json({ error: '模型未能返回有效的可执行草案列表，请换一种更具体的目标描述重试。' });
+        return;
+      }
+
+      const items = loadActionProposals();
+      const created: ActionProposal[] = [];
+      const skipped: string[] = [];
+      const now = new Date().toISOString();
+
+      for (const act of rawActions) {
+        if (act.kind === 'run_command' && act.command) {
+          const check = assessCommandSafety(act.command);
+          if (check.safety === 'blocked') {
+            skipped.push(`已拦截高危命令：${act.command.slice(0, 40)}（${check.reasons.join('、')}）`);
+            continue;
+          }
+          const prop: ActionProposal = {
+            id: `act_${crypto.randomBytes(4).toString('hex')}`,
+            kind: 'run_command',
+            status: 'pending_approval',
+            safety: check.safety,
+            safetyReasons: check.reasons,
+            title: (act.title || `执行命令`).slice(0, 100),
+            rationale: String(act.rationale || '').slice(0, 300),
+            agentId: 'agent_cto',
+            agentName,
+            command: act.command,
+            createdAt: now,
+          };
+          items.unshift(prop);
+          created.push(prop);
+        } else if (act.relativePath) {
+          const pathCheck = resolveSandboxedPath(root, act.relativePath);
+          if (!pathCheck.ok || !pathCheck.absolutePath || !pathCheck.safeRelativePath) {
+            skipped.push(`已拦截非法路径：${act.relativePath}（${pathCheck.error}）`);
+            continue;
+          }
+          const nextContent = String(act.content || '').slice(0, 120_000);
+          const oldContent = fs.existsSync(pathCheck.absolutePath)
+            ? fs.readFileSync(pathCheck.absolutePath, 'utf8')
+            : '';
+          const diff = computeUnifiedLineDiff(oldContent, nextContent, pathCheck.safeRelativePath);
+          const prop: ActionProposal = {
+            id: `act_${crypto.randomBytes(4).toString('hex')}`,
+            kind: 'write_file',
+            status: 'pending_approval',
+            safety: 'safe',
+            safetyReasons: [],
+            title: (act.title || `写入 ${pathCheck.safeRelativePath}`).slice(0, 100),
+            rationale: String(act.rationale || '').slice(0, 300),
+            agentId: 'agent_cto',
+            agentName,
+            relativePath: pathCheck.safeRelativePath,
+            content: nextContent,
+            diffText: diff.diffText,
+            addedLines: diff.addedLines,
+            removedLines: diff.removedLines,
+            createdAt: now,
+          };
+          items.unshift(prop);
+          created.push(prop);
+        }
+      }
+
+      saveActionProposals(items);
+      res.json({ created, skipped, workspaceRoot: root, proposals: items });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Commander 拆解失败。' });
+    }
+  });
+
+  app.post('/api/actions/:id/approve', (req, res) => {
+    const id = sanitizeId(req.params.id);
+    const items = loadActionProposals();
+    const idx = items.findIndex((p) => p.id === id);
+    if (idx < 0) {
+      res.status(404).json({ error: '未找到该审批草案。' });
+      return;
+    }
+    const proposal = items[idx];
+    if (proposal.status === 'executed') {
+      res.json({ proposal, workspaceRoot: getActionWorkspaceRoot(), proposals: items });
+      return;
+    }
+    const root = getActionWorkspaceRoot();
+
+    if (proposal.kind === 'write_file') {
+      const check = resolveSandboxedPath(root, proposal.relativePath || '');
+      if (!check.ok || !check.absolutePath) {
+        proposal.status = 'failed';
+        proposal.executionOutput = check.error || '沙箱路径校验失败';
+        saveActionProposals(items);
+        res.status(400).json({ error: proposal.executionOutput, proposal, proposals: items });
+        return;
+      }
+      fs.mkdirSync(path.dirname(check.absolutePath), { recursive: true });
+      fs.writeFileSync(check.absolutePath, proposal.content ?? '', 'utf8');
+      proposal.status = 'executed';
+      proposal.executedAt = new Date().toISOString();
+      proposal.executionOutput = `已安全写入沙箱文件：${check.absolutePath}（+${proposal.addedLines || 0} / -${proposal.removedLines || 0} 行）`;
+      saveActionProposals(items);
+      res.json({ proposal, workspaceRoot: root, proposals: items });
+      return;
+    }
+
+    const safety = assessCommandSafety(proposal.command || '');
+    if (safety.safety === 'blocked') {
+      proposal.status = 'failed';
+      proposal.executionOutput = `已拒绝执行高危命令：${safety.reasons.join('、')}`;
+      saveActionProposals(items);
+      res.status(400).json({ error: proposal.executionOutput, proposal, proposals: items });
+      return;
+    }
+
+    exec(
+      proposal.command || '',
+      { cwd: root, timeout: 15_000, maxBuffer: 256 * 1024, windowsHide: true },
+      (err, stdout, stderr) => {
+        const combined = [stdout, stderr, err ? `[exit] ${err.message}` : '']
+          .filter(Boolean)
+          .join('\n')
+          .trim()
+          .slice(0, 4000);
+        proposal.status = err ? 'failed' : 'executed';
+        proposal.executedAt = new Date().toISOString();
+        proposal.executionOutput = combined || '执行完成（无输出）。';
+        saveActionProposals(items);
+        res.json({ proposal, workspaceRoot: root, proposals: items });
+      }
+    );
+  });
+
+  app.post('/api/actions/:id/reject', (req, res) => {
+    const id = sanitizeId(req.params.id);
+    const items = loadActionProposals();
+    const target = items.find((p) => p.id === id);
+    if (!target) {
+      res.status(404).json({ error: '未找到该审批草案。' });
+      return;
+    }
+    target.status = 'rejected';
+    saveActionProposals(items);
+    res.json({ proposal: target, workspaceRoot: getActionWorkspaceRoot(), proposals: items });
+  });
+
+  app.delete('/api/actions/:id', (req, res) => {
+    const id = sanitizeId(req.params.id);
+    const next = loadActionProposals().filter((p) => p.id !== id);
+    saveActionProposals(next);
+    res.json({ ok: true, workspaceRoot: getActionWorkspaceRoot(), proposals: next });
+  });
+
+  // 5) Multi-Channel Proactive Webhook Push (Feishu / DingTalk / WeCom / Telegram / Generic)
+  app.post('/api/push/test', async (req, res) => {
+    try {
+      const { webhookUrl, dryRun = false } = (req.body || {}) as { webhookUrl?: string; dryRun?: boolean };
+      const targetUrl = (webhookUrl || runtimeSettings.PUSH_WEBHOOK_URL || process.env.PUSH_WEBHOOK_URL || '').trim();
+      if (!targetUrl) {
+        res.status(400).json({ error: '请先填写 Webhook 地址（飞书 / 钉钉 / 企业微信 / Telegram）。' });
+        return;
+      }
+      if (!isSafePublicFeedUrl(targetUrl)) {
+        res.status(400).json({ error: '仅允许推送到公网 https/http Webhook 地址（已拦截内网 SSRF）。' });
+        return;
+      }
+      const result = await sendPushWebhook(
+        targetUrl,
+        '🍋 Lemon 推送通道测试',
+        buildDailyBriefMarkdown(),
+        Boolean(dryRun)
+      );
+      if (!result.ok) {
+        res.status(502).json({ error: `Webhook 返回 HTTP ${result.status}`, ...result });
+        return;
+      }
+      res.json(result);
+    } catch (err) {
+      res.status(502).json({ error: `推送失败：${err instanceof Error ? err.message : '网络异常'}` });
+    }
+  });
+
+  app.post('/api/push/daily-brief', async (req, res) => {
+    try {
+      const { webhookUrl, dryRun = false } = (req.body || {}) as { webhookUrl?: string; dryRun?: boolean };
+      const targetUrl = (webhookUrl || runtimeSettings.PUSH_WEBHOOK_URL || process.env.PUSH_WEBHOOK_URL || '').trim();
+      if (!targetUrl) {
+        res.status(400).json({ error: '未配置定时推送 Webhook 地址，请在「设置中心」填入。' });
+        return;
+      }
+      if (!isSafePublicFeedUrl(targetUrl)) {
+        res.status(400).json({ error: '仅允许推送到公网 https/http Webhook 地址（已拦截内网 SSRF）。' });
+        return;
+      }
+      const todayKey = new Date().toISOString().slice(0, 10);
+      const result = await sendPushWebhook(
+        targetUrl,
+        `🍋 Lemon 每日简报 (${todayKey})`,
+        buildDailyBriefMarkdown(),
+        Boolean(dryRun)
+      );
+      if (!result.ok) {
+        res.status(502).json({ error: `Webhook 返回 HTTP ${result.status}`, ...result });
+        return;
+      }
+      res.json(result);
+    } catch (err) {
+      res.status(502).json({ error: `推送失败：${err instanceof Error ? err.message : '网络异常'}` });
+    }
   });
 
   // Mount Vite middleware in dev, or serve static dist in production

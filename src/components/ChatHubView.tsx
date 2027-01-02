@@ -3,6 +3,7 @@ import {
   ArrowDown,
   ArrowRight,
   BookmarkPlus,
+  Bot,
   Brain,
   Calendar,
   CheckCircle2,
@@ -29,8 +30,11 @@ import {
   createAgentMemory,
   distillAgentSkill,
   quickDispatchCluster,
+  startHarnessRun,
   streamCoworkGroupChat,
+  streamHarnessRun,
   streamMuseChat,
+  type AgentRunRecord,
 } from '../lib/apiClient';
 import { getOnboardingSteps, getQuickComposerChips } from '../utils/capabilitiesLogic';
 import { parseChatCommand } from '../utils/chatCommandLogic';
@@ -121,6 +125,7 @@ export function ChatHubView({
   const [feedback, setFeedback] = useState<string | null>(null);
   const [savedMemoryKeys, setSavedMemoryKeys] = useState<Record<string, boolean>>({});
   const [distilledSkillKeys, setDistilledSkillKeys] = useState<Record<string, boolean>>({});
+  const [harnessMsgIds, setHarnessMsgIds] = useState<Record<string, boolean>>({});
   const [messageSenders, setMessageSenders] = useState<Record<string, MessageSenderMeta>>(() =>
     loadStoredSenders()
   );
@@ -388,6 +393,95 @@ export function ChatHubView({
           .join('\n');
         onAppendMessage({ role: 'assistant', content: reply });
         showToast('已生成集群任务卡，可前往「集群」页查看实时进度');
+        return;
+      }
+
+      // 2.5 /do or /执行 — Launch autonomous harness run & stream step progress inline
+      if (parsed.kind === 'harness') {
+        const chief = agents[0];
+        if (!chief) {
+          throw new Error('No agent configured for autonomous execution.');
+        }
+        setStreamingMeta({
+          agentName: chief.name,
+          agentRole: t('harness.title'),
+          avatarUrl: chief.avatar,
+        });
+        const started = await startHarnessRun({
+          agentId: chief.id,
+          agentName: chief.name,
+          agentRole: chief.role,
+          goal: parsed.goal,
+          autonomyLevel: 'l1_workspace',
+          maxSteps: 8,
+          systemPrompt: chief.systemPrompt,
+          trigger: 'chat_command',
+        });
+        const runId = started.run.id;
+        const lines: string[] = [
+          t('harness.chat.launched', { agent: chief.name, id: runId.slice(-8) }),
+        ];
+        updateStreamingText(lines.join('\n\n'));
+
+        const controller = new AbortController();
+        abortRef.current = controller;
+        let finalRun: AgentRunRecord = started.run;
+
+        await streamHarnessRun(
+          runId,
+          (evt) => {
+            if (evt.type === 'snapshot') {
+              finalRun = evt.run;
+              if (evt.steps.length > 0) {
+                const stepLines = evt.steps.map(
+                  (s) => `- **${t(`harness.step.${s.kind}`)}** · ${s.title}`
+                );
+                updateStreamingText([lines[0], stepLines.join('\n')].join('\n\n'));
+              }
+            } else if (evt.type === 'step') {
+              const s = evt.step;
+              lines.push(`- **${t(`harness.step.${s.kind}`)}** · ${s.title}`);
+              updateStreamingText(lines.join('\n'));
+              if (evt.run) finalRun = evt.run;
+            } else if (evt.type === 'status') {
+              finalRun = evt.run;
+            } else if (evt.type === 'done' && evt.run) {
+              finalRun = evt.run;
+            }
+          },
+          controller.signal
+        );
+
+        const statusStr = t(`harness.status.${finalRun.status}`);
+        const summaryParts = [
+          t('harness.chat.completed', {
+            agent: finalRun.agentName,
+            tools: finalRun.toolCallsCount,
+            status: statusStr,
+          }),
+          finalRun.verified && typeof finalRun.criticScore === 'number'
+            ? `**${t('harness.detail.verified')}** · ${t('harness.detail.criticScore', {
+                score: finalRun.criticScore,
+              })}`
+            : '',
+          finalRun.artifacts.length > 0
+            ? `**${t('harness.detail.artifactsTitle')}:** ${finalRun.artifacts
+                .map((a) => `\`${a}\``)
+                .join(', ')}`
+            : '',
+          finalRun.finalSummary ? `\n---\n${finalRun.finalSummary}` : '',
+          finalRun.error ? `\n---\n**${t('harness.detail.errorTitle')}:** ${finalRun.error}` : '',
+        ].filter(Boolean);
+
+        const created = onAppendMessage({
+          role: 'assistant',
+          content: summaryParts.join('\n\n'),
+        });
+        if (created && created.id) {
+          setHarnessMsgIds((prev) => ({ ...prev, [created.id]: true }));
+          recordSenderForMessage(created.id, chief);
+        }
+        showToast(t('harness.chat.openPanel'));
         return;
       }
 
@@ -852,6 +946,16 @@ export function ChatHubView({
                       )}
                       <MarkdownView content={msg.content} />
                       <div className="flex flex-wrap items-center gap-1.5 mt-3 pt-2.5 border-t border-slate-200/80">
+                        {harnessMsgIds[msg.id] && (
+                          <button
+                            type="button"
+                            onClick={() => onNavigate('company')}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-md transition-colors whitespace-nowrap"
+                          >
+                            <Bot className="w-3.5 h-3.5" />
+                            {t('harness.chat.openPanel')}
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => void handleSaveReplyToNote(msg.content)}

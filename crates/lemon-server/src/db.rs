@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use chrono::Utc;
+use lemon_protocol::harness::{AgentRunRecord, AgentRunStep, StandingOrder};
 use lemon_protocol::identity::hash_secret_hex;
 use lemon_protocol::pairing::PairedDevicePublic;
 use lemon_protocol::security::{sanitize_agent_id, sanitize_workspace_file_name};
@@ -116,6 +117,36 @@ impl Database {
                 id TEXT PRIMARY KEY,
                 topic TEXT NOT NULL,
                 pinned INTEGER NOT NULL DEFAULT 0,
+                payload_json TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS agent_runs (
+                id TEXT PRIMARY KEY,
+                agent_id TEXT NOT NULL,
+                status TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_agent_runs_agent_created
+                ON agent_runs (agent_id, created_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_agent_runs_created
+                ON agent_runs (created_at DESC);
+            CREATE TABLE IF NOT EXISTS agent_run_steps (
+                id TEXT PRIMARY KEY,
+                run_id TEXT NOT NULL,
+                step_index INTEGER NOT NULL,
+                payload_json TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (run_id) REFERENCES agent_runs(id) ON DELETE CASCADE
+            );
+            CREATE INDEX IF NOT EXISTS idx_agent_run_steps_run
+                ON agent_run_steps (run_id, step_index ASC, created_at ASC);
+            CREATE TABLE IF NOT EXISTS standing_orders (
+                id TEXT PRIMARY KEY,
+                agent_id TEXT NOT NULL,
+                enabled INTEGER NOT NULL DEFAULT 1,
                 payload_json TEXT NOT NULL,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
@@ -877,6 +908,181 @@ impl Database {
         conn.execute("DELETE FROM battle_reports WHERE id = ?1", params![id])
             .map(|n| n > 0)
             .unwrap_or(false)
+    }
+
+    // --- Autonomous Harness Runs, Steps & Standing Orders ---
+
+    pub fn upsert_agent_run(&self, run: &AgentRunRecord) -> Result<(), String> {
+        let payload = serde_json::to_string(run).map_err(|e| e.to_string())?;
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO agent_runs (id, agent_id, status, payload_json, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(id) DO UPDATE SET
+                agent_id = excluded.agent_id,
+                status = excluded.status,
+                payload_json = excluded.payload_json,
+                updated_at = excluded.updated_at",
+            params![run.id, run.agent_id, run.status, payload, run.created_at, run.updated_at],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn get_agent_run(&self, run_id: &str) -> Option<AgentRunRecord> {
+        let conn = self.conn.lock().unwrap();
+        let raw: String = conn
+            .query_row(
+                "SELECT payload_json FROM agent_runs WHERE id = ?1",
+                params![run_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten()?;
+        serde_json::from_str(&raw).ok()
+    }
+
+    pub fn list_agent_runs(&self, limit: usize, agent_id: Option<&str>) -> Vec<AgentRunRecord> {
+        let capped = limit.clamp(1, 200) as i64;
+        let conn = self.conn.lock().unwrap();
+        let filter_agent = agent_id.map(str::trim).filter(|s| !s.is_empty());
+        if let Some(aid) = filter_agent {
+            conn.prepare(
+                "SELECT payload_json FROM agent_runs
+                 WHERE agent_id = ?1
+                 ORDER BY created_at DESC, rowid DESC
+                 LIMIT ?2",
+            )
+            .and_then(|mut s| {
+                let rows = s.query_map(params![aid, capped], |r| r.get::<_, String>(0))?;
+                Ok(rows
+                    .flatten()
+                    .filter_map(|raw| serde_json::from_str::<AgentRunRecord>(&raw).ok())
+                    .collect())
+            })
+            .unwrap_or_default()
+        } else {
+            conn.prepare(
+                "SELECT payload_json FROM agent_runs
+                 ORDER BY created_at DESC, rowid DESC
+                 LIMIT ?1",
+            )
+            .and_then(|mut s| {
+                let rows = s.query_map(params![capped], |r| r.get::<_, String>(0))?;
+                Ok(rows
+                    .flatten()
+                    .filter_map(|raw| serde_json::from_str::<AgentRunRecord>(&raw).ok())
+                    .collect())
+            })
+            .unwrap_or_default()
+        }
+    }
+
+    pub fn append_run_step(&self, step: &AgentRunStep) -> Result<(), String> {
+        let payload = serde_json::to_string(step).map_err(|e| e.to_string())?;
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO agent_run_steps (id, run_id, step_index, payload_json, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(id) DO UPDATE SET
+                step_index = excluded.step_index,
+                payload_json = excluded.payload_json,
+                created_at = excluded.created_at",
+            params![step.id, step.run_id, step.step_index as i64, payload, step.created_at],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn list_run_steps(&self, run_id: &str) -> Vec<AgentRunStep> {
+        let conn = self.conn.lock().unwrap();
+        conn.prepare(
+            "SELECT payload_json FROM agent_run_steps
+             WHERE run_id = ?1
+             ORDER BY step_index ASC, created_at ASC, rowid ASC",
+        )
+        .and_then(|mut s| {
+            let rows = s.query_map(params![run_id], |r| r.get::<_, String>(0))?;
+            Ok(rows
+                .flatten()
+                .filter_map(|raw| serde_json::from_str::<AgentRunStep>(&raw).ok())
+                .collect())
+        })
+        .unwrap_or_default()
+    }
+
+    pub fn upsert_standing_order(&self, order: &StandingOrder) -> Result<(), String> {
+        let payload = serde_json::to_string(order).map_err(|e| e.to_string())?;
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO standing_orders (id, agent_id, enabled, payload_json, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(id) DO UPDATE SET
+                agent_id = excluded.agent_id,
+                enabled = excluded.enabled,
+                payload_json = excluded.payload_json,
+                updated_at = excluded.updated_at",
+            params![
+                order.id,
+                order.agent_id,
+                if order.enabled { 1 } else { 0 },
+                payload,
+                order.created_at,
+                order.updated_at
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn get_standing_order(&self, id: &str) -> Option<StandingOrder> {
+        let conn = self.conn.lock().unwrap();
+        let raw: String = conn
+            .query_row(
+                "SELECT payload_json FROM standing_orders WHERE id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten()?;
+        serde_json::from_str(&raw).ok()
+    }
+
+    pub fn list_standing_orders(&self) -> Vec<StandingOrder> {
+        let conn = self.conn.lock().unwrap();
+        conn.prepare(
+            "SELECT payload_json FROM standing_orders
+             ORDER BY enabled DESC, updated_at DESC, rowid DESC",
+        )
+        .and_then(|mut s| {
+            let rows = s.query_map([], |r| r.get::<_, String>(0))?;
+            Ok(rows
+                .flatten()
+                .filter_map(|raw| serde_json::from_str::<StandingOrder>(&raw).ok())
+                .collect())
+        })
+        .unwrap_or_default()
+    }
+
+    pub fn delete_standing_order(&self, id: &str) -> bool {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("DELETE FROM standing_orders WHERE id = ?1", params![id])
+            .map(|n| n > 0)
+            .unwrap_or(false)
+    }
+
+    pub fn count_runs_today(&self) -> usize {
+        let today = Utc::now().format("%Y-%m-%d").to_string();
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT COUNT(*) FROM agent_runs WHERE substr(created_at, 1, 10) = ?1",
+            params![today],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap_or(0)
+        .max(0) as usize
     }
 }
 

@@ -1,3 +1,4 @@
+pub mod harness;
 pub mod identity;
 pub mod mdns;
 pub mod pairing;

@@ -173,6 +173,34 @@ test('parseChatCommand routes @agent mentions including Chinese aliases and name
   }
 });
 
+test('parseChatCommand parses /do and /执行 autonomous harness commands', () => {
+  const r1 = parseChatCommand('/do 盘点工作区并生成项目概览文档', MOCK_AGENTS);
+  assert.equal(r1.kind, 'harness');
+  if (r1.kind === 'harness') {
+    assert.equal(r1.goal, '盘点工作区并生成项目概览文档');
+  }
+
+  const r2 = parseChatCommand('/执行 检查最新计划文件并补充验收清单', MOCK_AGENTS);
+  assert.equal(r2.kind, 'harness');
+  if (r2.kind === 'harness') {
+    assert.equal(r2.goal, '检查最新计划文件并补充验收清单');
+  }
+
+  const r3 = parseChatCommand('/do: Audit workspace and draft summary.md', MOCK_AGENTS);
+  assert.equal(r3.kind, 'harness');
+  if (r3.kind === 'harness') {
+    assert.equal(r3.goal, 'Audit workspace and draft summary.md');
+  }
+
+  // Must not falsely match unrelated words starting with /do
+  assert.equal(parseChatCommand('/docs search api', MOCK_AGENTS).kind, 'chat');
+  assert.equal(parseChatCommand('/domain check', MOCK_AGENTS).kind, 'chat');
+
+  // Empty body falls back safely to chat
+  assert.equal(parseChatCommand('/do   ', MOCK_AGENTS).kind, 'chat');
+  assert.equal(parseChatCommand('/执行   ', MOCK_AGENTS).kind, 'chat');
+});
+
 test('parseChatCommand safely falls back to chat for unknown @mentions or empty command body', () => {
   assert.equal(parseChatCommand('@黑客 执行 rm -rf', MOCK_AGENTS).kind, 'chat');
   assert.equal(parseChatCommand('/集群   ', MOCK_AGENTS).kind, 'chat');

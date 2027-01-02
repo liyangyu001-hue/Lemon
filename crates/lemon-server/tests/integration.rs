@@ -218,7 +218,7 @@ async fn pairing_pin_ed25519_ws_dispatch_and_revoke() {
         vram_gb: 24,
         slots: 2,
         tags: vec!["gpu".into()],
-        app_version: "0.2.1".into(),
+        app_version: "0.3.0".into(),
         local_models: vec![],
         screen_enabled: false,
         gui_control_enabled: false,
@@ -355,8 +355,8 @@ async fn multi_subtask_dispatch_and_stale_real_sweep() {
 
     // Release baseline aligns to APP_VERSION when history is empty
     let rel: Value = client.get(format!("{base}/api/cluster/releases")).send().await.unwrap().json().await.unwrap();
-    assert_eq!(rel["masterVersion"], "0.2.1");
-    assert_eq!(rel["desiredVersion"], "0.2.1");
+    assert_eq!(rel["masterVersion"], "0.3.0");
+    assert_eq!(rel["desiredVersion"], "0.3.0");
 
     srv.shutdown();
     let _ = std::fs::remove_dir_all(&dir);
@@ -401,7 +401,7 @@ async fn lan_token_pool_and_opt_in_screen_gui_roundtrip() {
         vram_gb: 24,
         slots: 4,
         tags: vec!["gpu".into()],
-        app_version: "0.2.1".into(),
+        app_version: "0.3.0".into(),
         local_models: vec![lemon_protocol::ws::LocalModelEntry {
             id: "qwen2.5:7b".into(),
             provider: "ollama".into(),

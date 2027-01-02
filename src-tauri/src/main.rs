@@ -184,7 +184,7 @@ fn main() {
                 .expect("valid local URL");
 
             let win = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
-                .title("Lemon v0.2 · Rust 个人助手与多机协同工作台")
+                .title("Lemon v0.3 · Rust 个人助手与多机协同工作台")
                 .inner_size(1340.0, 860.0)
                 .min_inner_size(960.0, 620.0)
                 .initialization_script(&init_script)
@@ -203,7 +203,7 @@ fn main() {
             });
 
             // System Tray
-            let title_item = MenuItem::with_id(app, "status", "Lemon v0.2（Rust 主控台运行中）", false, None::<&str>)?;
+            let title_item = MenuItem::with_id(app, "status", "Lemon v0.3（Rust 主控台运行中）", false, None::<&str>)?;
             let sep1 = PredefinedMenuItem::separator(app)?;
             let open_item = MenuItem::with_id(app, "open", "打开窗口", true, None::<&str>)?;
             let copy_item = MenuItem::with_id(
@@ -225,7 +225,7 @@ fn main() {
 
             let mut tray_builder = TrayIconBuilder::new()
                 .menu(&menu)
-                .tooltip("Lemon v0.2 — Rust 个人助手与多机协同工作台")
+                .tooltip("Lemon v0.3 — Rust 个人助手与多机协同工作台")
                 .on_menu_event(move |app, event| match event.id.as_ref() {
                     "open" => show_main_window(app),
                     "copy_lan" => copy_text_to_clipboard(&lan_url_copy),

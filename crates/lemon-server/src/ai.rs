@@ -640,16 +640,59 @@ pub async fn schedule_assist(State(state): State<Arc<AppState>>, Json(body): Jso
 pub async fn agent_run(State(state): State<Arc<AppState>>, Json(body): Json<Value>) -> Response {
     let ag = &body["agent"];
     let task = &body["task"];
-    let aid = ag["id"].as_str().unwrap_or("");
-    let name = ag["name"].as_str().unwrap_or("Agent");
-    let role = ag["role"].as_str().unwrap_or("");
-    let sp = ag["systemPrompt"].as_str().unwrap_or("");
-    let space_ctx = if !aid.is_empty() { build_agent_space_context(&state, aid) } else { String::new() };
+    let aid = ag["id"].as_str().unwrap_or("agent_chief").to_string();
+    let name = ag["name"].as_str().unwrap_or("Agent").to_string();
+    let role = ag["role"].as_str().unwrap_or("").to_string();
+    let sp = ag["systemPrompt"].as_str().unwrap_or("").to_string();
+    let task_title = task["title"].as_str().unwrap_or("").to_string();
+    let task_desc = task["description"].as_str().unwrap_or("").to_string();
+    let pref_p = body["hiveBinding"]["providerId"].as_str().map(|s| s.to_string());
+    let pref_m = body["hiveBinding"]["modelId"].as_str().map(|s| s.to_string());
+
+    let goal = format!(
+        "任务：{task_title}\n说明：{task_desc}\n请按需使用工作区或记忆工具完成核验，并输出可直接交付的完整成果。"
+    );
+    let autonomy_level = body["autonomyLevel"]
+        .as_str()
+        .unwrap_or(lemon_protocol::harness::AUTONOMY_L1_WORKSPACE)
+        .to_string();
+    let req = lemon_protocol::harness::StartRunRequest {
+        agent_id: aid.clone(),
+        agent_name: name.clone(),
+        agent_role: role.clone(),
+        goal,
+        autonomy_level,
+        max_steps: body["maxSteps"].as_u64().map(|v| v as u32).or(Some(8)),
+        system_prompt: if sp.trim().is_empty() { None } else { Some(sp.clone()) },
+        trigger: Some("company_task".into()),
+        provider_id: pref_p.clone(),
+        model_id: pref_m.clone(),
+    };
+
+    match crate::harness::execute_harness_run_sync(state.clone(), req, 0).await {
+        Ok(run) if run.status == "completed" && !run.final_summary.trim().is_empty() => {
+            return Json(json!({
+                "deliverable": run.final_summary,
+                "runId": run.id,
+                "toolCallsCount": run.tool_calls_count,
+                "artifacts": run.artifacts,
+                "verified": run.verified,
+                "criticScore": run.critic_score,
+                "usedProvider": run.used_provider.unwrap_or_default(),
+                "usedModel": run.used_model.unwrap_or_default(),
+                "fellBackToGemini": false,
+            }))
+            .into_response();
+        }
+        _ => {
+            // Graceful fallback to direct single-shot generation so existing callers stay resilient
+        }
+    }
+
+    let space_ctx = if !aid.is_empty() { build_agent_space_context(&state, &aid) } else { String::new() };
     let sys = format!("你是 {name}（{role}）。{sp}\n{space_ctx}");
-    let prompt = format!("任务：{}\n说明：{}\n请输出可直接交付的完整成果。", task["title"].as_str().unwrap_or(""), task["description"].as_str().unwrap_or(""));
-    let pref_p = body["hiveBinding"]["providerId"].as_str();
-    let pref_m = body["hiveBinding"]["modelId"].as_str();
-    match generate_text_unified(&state, &sys, &prompt, &[], pref_p, pref_m, 0.5).await {
+    let prompt = format!("任务：{task_title}\n说明：{task_desc}\n请输出可直接交付的完整成果。");
+    match generate_text_unified(&state, &sys, &prompt, &[], pref_p.as_deref(), pref_m.as_deref(), 0.5).await {
         Ok((deliverable, prov)) => Json(json!({
             "deliverable": deliverable,
             "usedProvider": prov.name,

@@ -1,7 +1,9 @@
 pub mod ai;
+pub mod autonomy;
 pub mod cluster;
 pub mod db;
 pub mod desktop;
+pub mod harness;
 pub mod mcp;
 pub mod mdns;
 pub mod openapi;
@@ -14,6 +16,7 @@ pub mod settings;
 pub mod spaces;
 pub mod state;
 pub mod static_files;
+pub mod tools;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -111,6 +114,17 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/v1/remote/{machine_id}/screenshot", post(remote::capture_remote_screenshot))
         .route("/api/v1/remote/{machine_id}/gui-action", post(remote::execute_remote_gui_action))
         .route("/api/v1/remote/{machine_id}/plan-step", post(remote::plan_remote_gui_step))
+        // v0.3.0 Autonomous Agent Harness & OODA Standing Orders
+        .route("/api/v1/harness/runs", get(harness::list_runs).post(harness::start_run))
+        .route("/api/v1/harness/runs/{run_id}", get(harness::get_run))
+        .route("/api/v1/harness/runs/{run_id}/stream", get(harness::stream_run))
+        .route("/api/v1/harness/runs/{run_id}/approve", post(harness::approve_run))
+        .route("/api/v1/harness/runs/{run_id}/reject", post(harness::reject_run))
+        .route("/api/v1/harness/runs/{run_id}/cancel", post(harness::cancel_run))
+        .route("/api/v1/autonomy/status", get(autonomy::get_autonomy_status))
+        .route("/api/v1/autonomy/orders", get(autonomy::list_orders).post(autonomy::create_order))
+        .route("/api/v1/autonomy/orders/{id}", patch(autonomy::update_order).delete(autonomy::delete_order))
+        .route("/api/v1/autonomy/orders/{id}/trigger", post(autonomy::trigger_order))
         .route("/api/v1/pair/pin", post(cluster::create_pairing_pin))
         .route("/api/v1/pair/request", post(cluster::submit_pair_request))
         .route("/api/v1/pair/devices", get(cluster::list_paired_devices))
@@ -231,6 +245,7 @@ pub async fn start_server(cfg: ServerConfig) -> Result<ServerHandle, String> {
 
     // Sweep any stale non-WS legacy real_lan machines at boot and every 30s
     cluster::sweep_stale_real_machines(&state).await;
+    autonomy::spawn_autonomy_daemon(state.clone());
     let sweep_state = state.clone();
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(30));

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   BookmarkPlus,
+  Bot,
   Building2,
   Check,
   ChevronDown,
@@ -12,12 +13,15 @@ import {
   KeyRound,
   Play,
   Plus,
+  ShieldCheck,
   Sparkles,
   Trash2,
   UserPlus,
+  Wrench,
 } from 'lucide-react';
 import { useI18n } from '../i18n/I18nContext';
 import { AgentAvatar } from './AgentAvatar';
+import { AgentHarnessPanel } from './AgentHarnessPanel';
 import { AgentSpacePanel } from './AgentSpacePanel';
 import { MarkdownView } from './MarkdownView';
 import {
@@ -76,7 +80,7 @@ interface CompanyViewProps {
   onUpdateTask: (id: string, updates: Partial<Pick<CompanyTask, 'title' | 'description' | 'assigneeAgentId' | 'priority' | 'status' | 'deliverable'>>) => Promise<void>;
   onDeleteTask: (id: string) => Promise<void>;
   onSaveDeliverableToNote: (draft: Omit<Note, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>) => Promise<Note>;
-  initialSubTab?: 'org' | 'tasks' | 'spaces';
+  initialSubTab?: 'org' | 'tasks' | 'spaces' | 'harness';
   focusedAgentId?: string | null;
   onConsumeFocus?: () => void;
 }
@@ -118,7 +122,15 @@ export function CompanyView({
   onConsumeFocus,
 }: CompanyViewProps) {
   const { t } = useI18n();
-  const [subTab, setSubTab] = useState<'org' | 'tasks' | 'spaces'>(initialSubTab || 'org');
+  const [subTab, setSubTab] = useState<'org' | 'tasks' | 'spaces' | 'harness'>(
+    initialSubTab || 'org'
+  );
+  const [taskRunMeta, setTaskRunMeta] = useState<
+    Record<
+      string,
+      { runId?: string; toolCallsCount?: number; verified?: boolean; criticScore?: number }
+    >
+  >({});
   const [showTemplates, setShowTemplates] = useState(false);
   const [expandedCustomizeIds, setExpandedCustomizeIds] = useState<Record<string, boolean>>({});
   const [spaceAgentId, setSpaceAgentId] = useState<string>(focusedAgentId || agents[0]?.id || '');
@@ -438,6 +450,22 @@ export function CompanyView({
         deliverable: res.deliverable,
         status: 'review',
       });
+      if (
+        res.runId ||
+        typeof res.toolCallsCount === 'number' ||
+        res.verified ||
+        typeof res.criticScore === 'number'
+      ) {
+        setTaskRunMeta((prev) => ({
+          ...prev,
+          [task.id]: {
+            runId: res.runId,
+            toolCallsCount: res.toolCallsCount,
+            verified: res.verified,
+            criticScore: res.criticScore,
+          },
+        }));
+      }
       flashToast(
         `${agent.name} 已通过 ${res.usedProvider || '蜂巢引擎'} 完成执行并提交交付物${
           res.fellBackToGemini ? '（目标通道尚未在 Secrets 配置，已自动平滑回退至内置 Gemini）' : ''
@@ -773,6 +801,16 @@ export function CompanyView({
               }`}
             >
               {t('company.tabs.tasks')} ({tasks.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setSubTab('harness')}
+              className={`inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                subTab === 'harness' ? 'bg-white text-indigo-700 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Bot className="w-3.5 h-3.5" />
+              {t('company.tabs.harness')}
             </button>
           </div>
         </div>
@@ -1452,9 +1490,25 @@ export function CompanyView({
                     {task.deliverable && (
                       <div className="p-4 rounded-lg bg-[#F8FAFC] border border-slate-200 space-y-3">
                         <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200/80">
-                          <span className="text-xs font-semibold text-slate-800">
-                            智能体交付物（{assignee?.name || 'AI 团队'}）
-                          </span>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-xs font-semibold text-slate-800">
+                              智能体交付物（{assignee?.name || 'AI 团队'}）
+                            </span>
+                            {taskRunMeta[task.id]?.toolCallsCount ? (
+                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-mono rounded bg-indigo-50 text-indigo-700 border border-indigo-200">
+                                <Wrench className="w-2.5 h-2.5" />
+                                {taskRunMeta[task.id].toolCallsCount}
+                              </span>
+                            ) : null}
+                            {taskRunMeta[task.id]?.verified && (
+                              <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[10px] font-medium rounded bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                <ShieldCheck className="w-2.5 h-2.5" />
+                                {typeof taskRunMeta[task.id].criticScore === 'number'
+                                  ? `${taskRunMeta[task.id].criticScore}/100`
+                                  : 'OK'}
+                              </span>
+                            )}
+                          </div>
                           <div className="flex items-center gap-2">
                             {task.status === 'review' && (
                               <button
@@ -1532,6 +1586,11 @@ export function CompanyView({
           }}
           onNotify={flashToast}
         />
+      )}
+
+      {/* Sub-tab 4: Autonomous Agent Harness */}
+      {subTab === 'harness' && (
+        <AgentHarnessPanel agents={agents} onNotify={flashToast} />
       )}
     </div>
   );

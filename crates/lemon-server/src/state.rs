@@ -9,7 +9,7 @@ use lemon_protocol::mdns::DiscoveredPeer;
 use lemon_protocol::types::{ClusterNetworkInfo, ClusterStateDisk, RemotePolicyConfig, RuntimeSettings};
 use lemon_protocol::ws::{MasterFrame, WorkerFrame};
 use serde::{Deserialize, Serialize};
-use tokio::sync::{mpsc, oneshot, RwLock};
+use tokio::sync::{broadcast, mpsc, oneshot, watch, RwLock};
 
 use crate::db::Database;
 
@@ -52,6 +52,9 @@ pub struct AppState {
     pub pending_llm_calls: RwLock<HashMap<String, oneshot::Sender<WorkerFrame>>>,
     pub pending_screen_calls: RwLock<HashMap<String, oneshot::Sender<WorkerFrame>>>,
     pub pending_gui_calls: RwLock<HashMap<String, oneshot::Sender<WorkerFrame>>>,
+    pub harness_events: RwLock<HashMap<String, broadcast::Sender<serde_json::Value>>>,
+    pub harness_approvals: RwLock<HashMap<String, oneshot::Sender<Result<(), String>>>>,
+    pub harness_cancels: RwLock<HashMap<String, watch::Sender<bool>>>,
 }
 
 impl AppState {
@@ -65,7 +68,7 @@ impl AppState {
     ) -> Self {
         let http_client = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(90))
-            .user_agent("Lemon-Studio/0.2.1")
+            .user_agent("Lemon-Studio/0.3.0")
             .build()
             .unwrap_or_default();
         let legacy_token_env = std::env::var("LEMON_CLUSTER_TOKEN")
@@ -92,6 +95,9 @@ impl AppState {
             pending_llm_calls: RwLock::new(HashMap::new()),
             pending_screen_calls: RwLock::new(HashMap::new()),
             pending_gui_calls: RwLock::new(HashMap::new()),
+            harness_events: RwLock::new(HashMap::new()),
+            harness_approvals: RwLock::new(HashMap::new()),
+            harness_cancels: RwLock::new(HashMap::new()),
         }
     }
 

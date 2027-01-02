@@ -276,6 +276,11 @@ export async function runCompanyAgentTask(params: {
   usedProvider?: string;
   usedModel?: string;
   fellBackToGemini?: boolean;
+  runId?: string;
+  toolCallsCount?: number;
+  artifacts?: string[];
+  verified?: boolean;
+  criticScore?: number;
 }> {
   return postJson('/api/ai/agent-run', params);
 }
@@ -1300,6 +1305,384 @@ export async function planRemoteGuiStep(
     screenshotB64,
     history,
   });
+}
+
+// --- v0.3.0 Harness-Grade Autonomous Execution & Standing Orders API ---
+
+export type HarnessAutonomyLevel = 'l0_supervised' | 'l1_workspace' | 'l2_observe';
+
+export type HarnessRunStatus =
+  | 'queued'
+  | 'running'
+  | 'waiting_approval'
+  | 'completed'
+  | 'failed'
+  | 'cancelled';
+
+export type HarnessStepKind =
+  | 'thought'
+  | 'tool_call'
+  | 'observation'
+  | 'approval_gate'
+  | 'verification'
+  | 'delegation'
+  | 'final'
+  | 'error';
+
+export interface HarnessPendingApproval {
+  stepIndex: number;
+  toolName: string;
+  reason: string;
+  argsPreview: string;
+  diffText?: string;
+}
+
+export interface AgentRunRecord {
+  id: string;
+  agentId: string;
+  agentName: string;
+  agentRole: string;
+  goal: string;
+  trigger: string;
+  autonomyLevel: HarnessAutonomyLevel;
+  status: HarnessRunStatus;
+  currentStep: number;
+  maxSteps: number;
+  toolCallsCount: number;
+  verified: boolean;
+  criticScore?: number;
+  criticNote?: string;
+  finalSummary: string;
+  artifacts: string[];
+  pendingApproval?: HarnessPendingApproval;
+  usedProvider?: string;
+  usedModel?: string;
+  error?: string;
+  createdAt: string;
+  updatedAt: string;
+  finishedAt?: string;
+}
+
+export interface AgentRunStep {
+  id: string;
+  runId: string;
+  stepIndex: number;
+  kind: HarnessStepKind;
+  title: string;
+  toolName?: string;
+  argsJson?: string;
+  output: string;
+  diffText?: string;
+  ok: boolean;
+  durationMs: number;
+  createdAt: string;
+}
+
+export interface StandingOrder {
+  id: string;
+  agentId: string;
+  agentName: string;
+  agentRole: string;
+  title: string;
+  objective: string;
+  triggerKind: 'interval_minutes' | 'daily_time';
+  intervalMinutes: number;
+  dailyTime: string;
+  autonomyLevel: string;
+  enabled: boolean;
+  preferLocalLlm: boolean;
+  lastRunAt?: string;
+  lastDecision?: string;
+  lastRunId?: string;
+  runCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AutonomyStatus {
+  enabled: boolean;
+  activeRuns: number;
+  runsToday: number;
+  dailyBudgetCap: number;
+  totalOrders: number;
+  enabledOrders: number;
+}
+
+export type HarnessStreamEvent =
+  | { type: 'snapshot'; run: AgentRunRecord; steps: AgentRunStep[] }
+  | { type: 'step'; step: AgentRunStep; run?: AgentRunRecord }
+  | { type: 'status'; run: AgentRunRecord }
+  | { type: 'done'; run?: AgentRunRecord; steps?: AgentRunStep[] };
+
+export interface StartHarnessRunParams {
+  agentId: string;
+  agentName: string;
+  agentRole: string;
+  goal: string;
+  autonomyLevel: HarnessAutonomyLevel;
+  maxSteps?: number;
+  systemPrompt?: string;
+  trigger?: string;
+}
+
+export async function startHarnessRun(
+  params: StartHarnessRunParams
+): Promise<{ run: AgentRunRecord }> {
+  return postJson('/api/v1/harness/runs', params);
+}
+
+export async function fetchHarnessRuns(params?: {
+  limit?: number;
+  agentId?: string;
+}): Promise<{ runs: AgentRunRecord[] }> {
+  const qs = new URLSearchParams();
+  if (params?.limit) qs.set('limit', String(params.limit));
+  if (params?.agentId) qs.set('agentId', params.agentId);
+  const query = qs.toString();
+  const res = await fetch(`/api/v1/harness/runs${query ? `?${query}` : ''}`);
+  const data = (await res.json().catch(() => ({}))) as { runs?: AgentRunRecord[]; error?: string };
+  if (!res.ok) throw new Error(data.error || `Failed to load harness runs (HTTP ${res.status})`);
+  return { runs: data.runs || [] };
+}
+
+export async function fetchHarnessRunDetail(
+  runId: string
+): Promise<{ run: AgentRunRecord; steps: AgentRunStep[] }> {
+  const res = await fetch(`/api/v1/harness/runs/${encodeURIComponent(runId)}`);
+  const data = (await res.json().catch(() => ({}))) as {
+    run?: AgentRunRecord;
+    steps?: AgentRunStep[];
+    error?: string;
+  };
+  if (!res.ok || !data.run) {
+    throw new Error(data.error || `Failed to load harness run detail (HTTP ${res.status})`);
+  }
+  return { run: data.run, steps: data.steps || [] };
+}
+
+export async function streamHarnessRun(
+  runId: string,
+  onEvent: (evt: HarnessStreamEvent) => void,
+  signal?: AbortSignal
+): Promise<void> {
+  const res = await fetch(`/api/v1/harness/runs/${encodeURIComponent(runId)}/stream`, {
+    headers: { Accept: 'text/event-stream' },
+    signal,
+  });
+  if (!res.ok || !res.body) {
+    const errData = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(errData.error || `Failed to stream harness run (HTTP ${res.status})`);
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder('utf-8');
+  let buffer = '';
+  let currentEvent = 'message';
+  let dataLines: string[] = [];
+
+  const flushEvent = () => {
+    if (dataLines.length === 0) {
+      currentEvent = 'message';
+      return;
+    }
+    const raw = dataLines.join('\n').trim();
+    const evtName = currentEvent;
+    currentEvent = 'message';
+    dataLines = [];
+    if (!raw) return;
+    try {
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      if (evtName === 'snapshot') {
+        if (parsed.run) {
+          onEvent({
+            type: 'snapshot',
+            run: parsed.run as AgentRunRecord,
+            steps: Array.isArray(parsed.steps) ? (parsed.steps as AgentRunStep[]) : [],
+          });
+        }
+      } else if (evtName === 'step') {
+        const step = (parsed.step ?? (parsed.id && parsed.kind ? parsed : undefined)) as
+          | AgentRunStep
+          | undefined;
+        if (step) {
+          onEvent({
+            type: 'step',
+            step,
+            run: parsed.run as AgentRunRecord | undefined,
+          });
+        }
+      } else if (evtName === 'status') {
+        const run = (parsed.run ?? (parsed.id && parsed.status ? parsed : undefined)) as
+          | AgentRunRecord
+          | undefined;
+        if (run) {
+          onEvent({ type: 'status', run });
+        }
+      } else if (evtName === 'done') {
+        onEvent({
+          type: 'done',
+          run: parsed.run as AgentRunRecord | undefined,
+          steps: Array.isArray(parsed.steps) ? (parsed.steps as AgentRunStep[]) : undefined,
+        });
+      } else if (parsed.type === 'snapshot' && parsed.run) {
+        onEvent({
+          type: 'snapshot',
+          run: parsed.run as AgentRunRecord,
+          steps: Array.isArray(parsed.steps) ? (parsed.steps as AgentRunStep[]) : [],
+        });
+      } else if (parsed.type === 'step' && parsed.step) {
+        onEvent({
+          type: 'step',
+          step: parsed.step as AgentRunStep,
+          run: parsed.run as AgentRunRecord | undefined,
+        });
+      } else if (parsed.type === 'status' && parsed.run) {
+        onEvent({ type: 'status', run: parsed.run as AgentRunRecord });
+      } else if (parsed.type === 'done') {
+        onEvent({
+          type: 'done',
+          run: parsed.run as AgentRunRecord | undefined,
+          steps: Array.isArray(parsed.steps) ? (parsed.steps as AgentRunStep[]) : undefined,
+        });
+      }
+    } catch {
+      // Ignore malformed SSE JSON chunks
+    }
+  };
+
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const lines = buffer.split(/\r?\n/);
+    buffer = lines.pop() || '';
+    for (const line of lines) {
+      if (line === '') {
+        flushEvent();
+      } else if (line.startsWith('event:')) {
+        currentEvent = line.slice(6).trim();
+      } else if (line.startsWith('data:')) {
+        dataLines.push(line.slice(5).trimStart());
+      }
+    }
+  }
+  if (buffer.startsWith('data:')) {
+    dataLines.push(buffer.slice(5).trimStart());
+  }
+  flushEvent();
+}
+
+export async function approveHarnessRun(runId: string): Promise<{ run: AgentRunRecord }> {
+  return postJson(`/api/v1/harness/runs/${encodeURIComponent(runId)}/approve`, {});
+}
+
+export async function rejectHarnessRun(
+  runId: string,
+  reason?: string
+): Promise<{ run: AgentRunRecord }> {
+  return postJson(`/api/v1/harness/runs/${encodeURIComponent(runId)}/reject`, {
+    reason: reason?.trim() || undefined,
+  });
+}
+
+export async function cancelHarnessRun(runId: string): Promise<{ run: AgentRunRecord }> {
+  return postJson(`/api/v1/harness/runs/${encodeURIComponent(runId)}/cancel`, {});
+}
+
+export async function fetchAutonomyStatus(): Promise<AutonomyStatus> {
+  const res = await fetch('/api/v1/autonomy/status');
+  const data = (await res.json().catch(() => ({}))) as AutonomyStatus & { error?: string };
+  if (!res.ok) throw new Error(data.error || `Failed to load autonomy status (HTTP ${res.status})`);
+  return data;
+}
+
+export async function fetchStandingOrders(): Promise<{ orders: StandingOrder[] }> {
+  const res = await fetch('/api/v1/autonomy/orders');
+  const data = (await res.json().catch(() => ({}))) as {
+    orders?: StandingOrder[];
+    error?: string;
+  };
+  if (!res.ok) throw new Error(data.error || `Failed to load standing orders (HTTP ${res.status})`);
+  return { orders: data.orders || [] };
+}
+
+export interface CreateStandingOrderParams {
+  agentId: string;
+  agentName: string;
+  agentRole: string;
+  title: string;
+  objective: string;
+  triggerKind: 'interval_minutes' | 'daily_time';
+  intervalMinutes?: number;
+  dailyTime?: string;
+  autonomyLevel?: HarnessAutonomyLevel;
+  enabled?: boolean;
+  preferLocalLlm?: boolean;
+}
+
+export async function createStandingOrder(
+  params: CreateStandingOrderParams
+): Promise<{ order: StandingOrder; orders: StandingOrder[] }> {
+  return postJson('/api/v1/autonomy/orders', params);
+}
+
+export async function updateStandingOrder(
+  id: string,
+  patch: Partial<
+    Pick<
+      StandingOrder,
+      | 'title'
+      | 'objective'
+      | 'triggerKind'
+      | 'intervalMinutes'
+      | 'dailyTime'
+      | 'autonomyLevel'
+      | 'enabled'
+      | 'preferLocalLlm'
+    >
+  >
+): Promise<{ order: StandingOrder; orders: StandingOrder[] }> {
+  const res = await fetch(`/api/v1/autonomy/orders/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(patch),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    order?: StandingOrder;
+    orders?: StandingOrder[];
+    error?: string;
+  };
+  if (!res.ok || !data.order) {
+    throw new Error(data.error || `Failed to update standing order (HTTP ${res.status})`);
+  }
+  return { order: data.order, orders: data.orders || [] };
+}
+
+export async function deleteStandingOrder(
+  id: string
+): Promise<{ ok: boolean; orders: StandingOrder[] }> {
+  const res = await fetch(`/api/v1/autonomy/orders/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    orders?: StandingOrder[];
+    error?: string;
+  };
+  if (!res.ok) throw new Error(data.error || `Failed to delete standing order (HTTP ${res.status})`);
+  return { ok: Boolean(data.ok ?? true), orders: data.orders || [] };
+}
+
+export interface TriggerStandingOrderResult {
+  triggered: boolean;
+  decision: string;
+  reason: string;
+  run?: AgentRunRecord;
+  order: StandingOrder;
+}
+
+export async function triggerStandingOrder(id: string): Promise<TriggerStandingOrderResult> {
+  return postJson(`/api/v1/autonomy/orders/${encodeURIComponent(id)}/trigger`, {});
 }
 
 

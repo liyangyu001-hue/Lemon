@@ -229,7 +229,7 @@ mod tests {
             vram_gb: 24,
             slots: 4,
             tags: vec!["windows".to_string(), "gpu".to_string()],
-            app_version: "0.2.1".to_string(),
+            app_version: "0.3.0".to_string(),
             local_models: vec![LocalModelEntry {
                 id: "qwen2.5:7b".to_string(),
                 provider: "ollama".to_string(),

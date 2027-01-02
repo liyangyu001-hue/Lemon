@@ -3,6 +3,7 @@ import type { AgentConfig } from '../types';
 export type ParsedChatCommand =
   | { kind: 'council'; topic: string; prompt: string }
   | { kind: 'cluster_dispatch'; goal: string }
+  | { kind: 'harness'; goal: string }
   | { kind: 'direct_agent'; agent: AgentConfig; cleanPrompt: string }
   | { kind: 'chat'; prompt: string };
 
@@ -10,6 +11,8 @@ const COUNCIL_PREFIX_RE =
   /^(?:\/圆桌\s*|@全体\s*|(?:\/council|@all)(?=[\s,，:：]|$)[,，:：]?\s*)([\s\S]*)$/i;
 const CLUSTER_PREFIX_RE =
   /^(?:\/(?:集群|派发)\s*|\/(?:cluster|dispatch)(?=[\s,，:：]|$)[,，:：]?\s*)([\s\S]*)$/i;
+const HARNESS_PREFIX_RE =
+  /^(?:\/执行\s*|\/do(?=[\s,，:：]|$)[,，:：]?\s*)([\s\S]*)$/i;
 const MENTION_PREFIX_RE = /^@([^\s@,，:：]+)\s*[,，:：]?\s*([\s\S]*)$/;
 const MENTION_DELIM_RE = /^[\s,，:：]+\s*/;
 
@@ -120,6 +123,19 @@ export function parseChatCommand(rawInput: string, agents: AgentConfig[]): Parse
       return {
         kind: 'cluster_dispatch',
         goal: goal.slice(0, 500),
+      };
+    }
+    return { kind: 'chat', prompt: trimmed };
+  }
+
+  // 2.5 Autonomous Harness Execution (/do or /执行)
+  const harnessMatch = trimmed.match(HARNESS_PREFIX_RE);
+  if (harnessMatch) {
+    const goal = harnessMatch[1].trim();
+    if (goal) {
+      return {
+        kind: 'harness',
+        goal: goal.slice(0, 800),
       };
     }
     return { kind: 'chat', prompt: trimmed };

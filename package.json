@@ -1,6 +1,6 @@
 {
   "name": "lemon",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Lemon — 个人助手、多智能体 AI 公司、蜂巢模型路由与局域网多机算力集群跨端工作台",
   "license": "MIT",
   "type": "module",
